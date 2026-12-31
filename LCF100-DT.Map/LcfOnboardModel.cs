@@ -162,7 +162,8 @@ namespace Lcf100Dt.Map
                 target = 0.0;
             }
 
-            bool running = !selfTestActive && (Mode == LcfMode.CM || Mode == LcfMode.RM) && target > 0.001;
+            // 运行灯仅在 CM 位且目标速度 > 0 时点亮；RM 模式虽有目标速度（25/20 km/h），但不点运行灯。
+            bool running = !selfTestActive && Mode == LcfMode.CM && target > 0.001;
             bool zeroTarget = !selfTestActive && Mode == LcfMode.CM && target <= 0.001;
 
             bool protectionActive = !selfTestActive && (Mode == LcfMode.CM || Mode == LcfMode.RM);

@@ -111,7 +111,7 @@ namespace Lcf100Dt.Tests
             model.RotateMode(+1);
             o = model.Update(0, code18, 0.0, false, -1, false, false, false, false);
             Equal(250, o.TargetSpeedDeciKmh, "RM forward target 25");
-            True(o.Running, "RM forward running");
+            False(o.Running, "RM forward running lamp off");
             False(o.ZeroTargetSpeed, "RM zero-target off");
             o = model.Update(0, code18, 0.0, true, -1, false, false, false, false);
             Equal(200, o.TargetSpeedDeciKmh, "RM reverse target 20");
@@ -559,7 +559,7 @@ namespace Lcf100Dt.Tests
             True(model.RotateMode(-1), "rotate back to RM after self-test");
             o = model.Update(21000, code18, 50.0, false, 21000.0, false, false, false, false);
             Equal(250, o.TargetSpeedDeciKmh, "RM target active after self-test");
-            True(o.Running, "RM running lamp on after self-test");
+            False(o.Running, "RM running lamp stays off after self-test");
             True(o.CodeValidLamp, "code-valid lamp blinks in RM after self-test");
             Equal(500, o.ActualSpeedDeciKmh, "RM actual speed needle active after self-test");
             True(o.OverspeedAlarm, "RM overspeed alarm active after self-test");
