@@ -31,7 +31,7 @@ namespace Lcf100Dt
         private double selfTestStartMs = -1;
         private bool selfTestPassed;
         private string lastSelfTestStatus = "";
-        private double lastObservedLocation = double.NaN;
+        private bool scenarioReadyForJumpDetection;
         private SoundPlayMode? lastBuzzerDesiredMode;
 
         private string lastSignature = "";
@@ -41,6 +41,7 @@ namespace Lcf100Dt
             config = LcfConfig.Load();
             LcfLog.Initialize(config.PluginDir, config.LogFile);
             native = Extensions.GetExtension<INative>();
+            if (native != null) native.Started += OnStarted;
             model = new LcfOnboardModel(config.Logic);
 
             BveHacker.ScenarioCreated += OnScenarioCreated;
@@ -60,14 +61,6 @@ namespace Lcf100Dt
             var panel = native.AtsPanelArray;
             var sound = native.AtsSoundArray;
             if (panel == null) return;
-
-            double currentLocation = state.Location;
-            if (!double.IsNaN(lastObservedLocation)
-                && Math.Abs(currentLocation - lastObservedLocation) > 100.0)
-            {
-                HandleStationJump();
-            }
-            lastObservedLocation = currentLocation;
 
             double nowMs = state.Time.TotalMilliseconds;
             bool cabActive = LcfCabInterface.KeySwitchOn;
@@ -123,6 +116,7 @@ namespace Lcf100Dt
             BveHacker.ScenarioCreated -= OnScenarioCreated;
             BveHacker.ScenarioClosed -= OnScenarioClosed;
             ReleaseKeyHooks();
+            if (native != null) native.Started -= OnStarted;
         }
 
         private void OnScenarioCreated(ScenarioCreatedEventArgs e)
@@ -134,7 +128,7 @@ namespace Lcf100Dt
             selfTestStartMs = -1;
             selfTestPassed = false;
             lastSelfTestStatus = "";
-            lastObservedLocation = double.NaN;
+            scenarioReadyForJumpDetection = true;
             scenarioActive = true;
             lastSignature = "";
             lastBuzzerDesiredMode = null;
@@ -149,7 +143,7 @@ namespace Lcf100Dt
             selfTestStartMs = -1;
             selfTestPassed = false;
             lastSelfTestStatus = "";
-            lastObservedLocation = double.NaN;
+            scenarioReadyForJumpDetection = false;
             lastBuzzerDesiredMode = null;
             ccwKeyDown = false;
             cwKeyDown = false;
@@ -165,16 +159,30 @@ namespace Lcf100Dt
             catch { }
         }
 
-        /// <summary>BVE 跳站（位置突变 &gt;100m）：模式开关复位到 0 位并清除告警/防护状态。</summary>
-        private void HandleStationJump()
+        /// <summary>
+        /// 参考 CASCO 主插件的跳站检测：首次启动时 OnStarted 先于 ScenarioCreated；
+        /// ScenarioCreated 之后再次收到 Started 即为 BVE 跳站（或重新初始化）。
+        /// 跳站时模式开关复位到 0 位并清除告警/防护状态；自检按 Started 的初始制动位置处理：
+        /// 初始 N+EB 需重新自检，非 N+EB 按直接完成处理。
+        /// </summary>
+        private void OnStarted(object sender, StartedEventArgs e)
         {
+            if (!scenarioReadyForJumpDetection) return;
+
+            bool initialNeb = e.DefaultBrakePosition == BrakePosition.Emergency;
             lock (modelSync)
             {
                 model.Reset();
             }
+            selfTestStartMs = -1;
+            selfTestPassed = !initialNeb;
+            lastSelfTestStatus = "";
             lastSignature = "";
             lastBuzzerDesiredMode = null;
-            LcfLog.Write("Station jump detected: mode switch reset to 0 position, protection cleared");
+            ccwKeyDown = false;
+            cwKeyDown = false;
+            LcfLog.Write($"Station jump detected: mode switch reset to 0 position; "
+                         + $"initialBrake={e.DefaultBrakePosition}, initialN+EB={initialNeb}, selfTestPassed={selfTestPassed}");
         }
 
         /// <summary>
