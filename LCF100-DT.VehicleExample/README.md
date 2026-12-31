@@ -1,7 +1,8 @@
 # LCF100-DT 车辆侧示例插件
 
 独立车辆侧示例（`LCF100-DT.VehicleExample.dll`），只保留三项逻辑：钥匙激活、门控、门控旁路；
-不依赖 CASCO 插件。门使能读取 `LCF100-DT.Map` 的 `LcfDoorInterface.DoorEnable`（零速即有效）。
+不依赖 CASCO 插件。门使能读取 `LCF100-DT.Map` 的 `LcfDoorInterface.DoorEnable`（零速即有效）；
+钥匙状态写入 `LcfCabInterface.KeySwitchOn`，供 ATP 判断驾驶室激活与是否允许自检。
 
 ## 按键
 
@@ -18,6 +19,15 @@
 且速度不超过 `maxopenspeed`（默认 0.5 km/h）。旁路**不旁路**钥匙和速度检查。
 不监督开门方向，不自动开关门。
 
+## 手柄/钥匙联锁（迁移自 CASCO 车辆示例）
+
+- **钥匙未激活**时，手柄持续联锁为：牵引 N、换向 N、制动 `off_brake`（默认 `EB`）。
+- **钥匙开关操作条件**（打开/关闭一致）：列车停稳；关钥匙时车门已关闭；
+  牵引手柄 N、换向手柄 N、制动手柄位于 `off_brake`（默认 EB）。否则拒绝并写日志。
+- **换向器切换条件**：制动手柄位于 `reverser_brake`（默认 EB）；否则恢复原换向位并写日志。
+- `off_brake` / `reverser_brake` 取 `EB`（紧急制动位）或 `N`（制动零位）；`reverser_brake` 留空沿用 `off_brake`。
+- 进入场景时若 `Started` 初始制动位置为 EB（N+EB），钥匙恢复为未激活。
+
 ## 面板输出
 
 只恢复 CASCO 示例插件的“开门允许”灯：
@@ -33,6 +43,7 @@
 ## 配置（`LCF100VehicleExample.ini`）
 
 - `[keys]`：`keyswitch` / `doorbypass` / `leftopen` / `leftclose` / `rightopen` / `rightclose`；
-- `[key_switch]` `initial_on`；`[doors]` `initialbypass` / `maxopenspeed`；
+- `[key_switch]` `initial_on` / `off_brake`（默认 EB）/ `reverser_brake`（默认 EB）；
+  `[doors]` `initialbypass` / `maxopenspeed`；
 - `[panel]` `dooropenallowed`；`[sounds]` 按钮/钥匙/旁路声音索引（16–20）；
 - `[general]` `logfile` / `showdebug`。

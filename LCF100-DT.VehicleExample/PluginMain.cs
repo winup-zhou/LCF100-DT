@@ -18,7 +18,10 @@ namespace Lcf100Dt.VehicleExample
 {
     /// <summary>
     /// LCF100-DT 车辆侧示例插件，只保留三项逻辑：
-    ///   1. 钥匙激活：K 开关驾驶室钥匙；未激活时所有车门按钮无效。
+    ///   1. 钥匙激活：K 开关驾驶室钥匙；未激活时所有车门按钮无效，且手柄联锁为
+    ///      牵引 N + 换向 N + 制动 off_brake（默认 EB），并保持到钥匙激活。
+    ///      钥匙开关只能在列车停稳且手柄位于上述位置时操作；换向器只能在制动手柄
+    ///      位于 reverser_brake（默认 EB）时改变，否则恢复原换向位（迁移自 CASCO 示例）。
     ///   2. 门控：直接读取 LCF100-DT.Map 的 LcfDoorInterface.DoorEnable；
     ///      零速时左右门同时使能，不监督开门方向，没有自动开关门。
     ///   3. 门控旁路：B 开关；打开后可越过门控开门，但仍要求钥匙激活和速度合格。
@@ -44,6 +47,8 @@ namespace Lcf100Dt.VehicleExample
 
         private readonly bool initialKeyOn;
         private readonly bool initialBypass;
+        private readonly string offBrakeSetting;
+        private readonly string reverserBrakeSetting;
         private readonly double maxOpenSpeedKmh;
         private readonly int soundButtonPress;
         private readonly int soundButtonRelease;
@@ -71,6 +76,10 @@ namespace Lcf100Dt.VehicleExample
         private bool rightCloseHeld;
         private bool keyHooksAttached;
         private string lastLoggedState = "";
+        private ReverserPosition lastReverserPosition;
+        private bool reverserInitialized;
+        private double lastReverserRejectLogMs = -1000;
+        private bool startedInitialNeb;
 
         public PluginMain(PluginBuilder builder) : base(builder)
         {
@@ -86,6 +95,8 @@ namespace Lcf100Dt.VehicleExample
             rightCloseKey = ParseKey(ini.GetString("keys", "rightclose", "I"), Keys.I);
 
             initialKeyOn = ini.GetBool("key_switch", "initial_on", false);
+            offBrakeSetting = ini.GetString("key_switch", "off_brake", "EB");
+            reverserBrakeSetting = ini.GetString("key_switch", "reverser_brake", "EB");
             initialBypass = ini.GetBool("doors", "initialbypass", false);
             maxOpenSpeedKmh = Math.Max(0.0, ini.GetDouble("doors", "maxopenspeed", 0.5));
 
@@ -98,6 +109,7 @@ namespace Lcf100Dt.VehicleExample
 
             native = Extensions.GetExtension<INative>();
             patchFactory = Extensions.GetExtension<IConductorPatchFactory>();
+            if (native != null) native.Started += OnStarted;
             if (ini.GetBool("general", "showdebug", true))
             {
                 assistantText = new AssistantText(new Mackoy.Bvets.AssistantSettings
@@ -124,6 +136,9 @@ namespace Lcf100Dt.VehicleExample
                     conductor?.Sync();
                 }
 
+                LcfCabInterface.SetKeySwitch(keySwitchOn);
+                ApplyKeyInterlock();
+                ApplyReverserInterlock();
                 FlushSounds();
                 UpdateLeverText();
                 UpdateAssistantText();
@@ -143,6 +158,8 @@ namespace Lcf100Dt.VehicleExample
             ReleaseKeyHooks();
             UnpatchConductor();
             if (assistantText != null) BveHacker.Assistants.Items.Remove(assistantText);
+            if (native != null) native.Started -= OnStarted;
+            LcfCabInterface.Reset();
         }
 
         private void OnScenarioCreated(ScenarioCreatedEventArgs e)
@@ -152,6 +169,11 @@ namespace Lcf100Dt.VehicleExample
             syncedOnce = false;
             keySwitchOn = initialKeyOn;
             bypassOn = initialBypass;
+            reverserInitialized = false;
+            lastReverserPosition = ReverserPosition.N;
+            lastReverserRejectLogMs = -1000;
+            startedInitialNeb = false;
+            LcfCabInterface.SetKeySwitch(keySwitchOn);
             keySwitchHeld = bypassHeld = false;
             leftOpenHeld = leftCloseHeld = rightOpenHeld = rightCloseHeld = false;
             lastLoggedState = "";
@@ -177,11 +199,29 @@ namespace Lcf100Dt.VehicleExample
             syncedOnce = false;
             keySwitchOn = false;
             bypassOn = false;
+            reverserInitialized = false;
+            lastReverserPosition = ReverserPosition.N;
+            lastReverserRejectLogMs = -1000;
+            startedInitialNeb = false;
+            LcfCabInterface.Reset();
             keySwitchHeld = bypassHeld = false;
             leftOpenHeld = leftCloseHeld = rightOpenHeld = rightCloseHeld = false;
             lastLoggedState = "";
             lock (pendingSoundLock) pendingSounds.Clear();
             WriteDoorOpenAllowedPanel(0);
+        }
+
+        private void OnStarted(object sender, StartedEventArgs e)
+        {
+            startedInitialNeb = e.DefaultBrakePosition == BrakePosition.Emergency;
+            Log($"Started: 初始制动={e.DefaultBrakePosition}, N+EB={startedInitialNeb}");
+            if (!startedInitialNeb || !keySwitchOn) return;
+
+            // 与 CASCO 示例一致：初始位置为 N+EB 时钥匙恢复未激活。
+            keySwitchOn = false;
+            LcfCabInterface.SetKeySwitch(false);
+            conductor?.Sync();
+            Log("Started: 初始位置为 N+EB，钥匙恢复未激活");
         }
 
         private void UnpatchConductor()
@@ -319,10 +359,143 @@ namespace Lcf100Dt.VehicleExample
                 return;
             }
 
+            if (!IsKeySwitchHandlePositionAllowed())
+            {
+                Log($"拒绝操作钥匙: 手柄不在指定位置（牵引 N、换向 N、制动 {OffBrakeLabel}）");
+                return;
+            }
+
             keySwitchOn = !keySwitchOn;
+            LcfCabInterface.SetKeySwitch(keySwitchOn);
             QueueSound(keySwitchOn ? soundKeyOn : soundKeyOff);
             conductor?.Sync();
             Log("驾驶室钥匙: " + (keySwitchOn ? "激活 (ON)" : "未激活 (OFF)"));
+        }
+
+        /// <summary>钥匙未激活时手柄联锁：牵引 N、换向 N、制动 off_brake（默认 EB），持续强制。</summary>
+        private void ApplyKeyInterlock()
+        {
+            if (keySwitchOn) return;
+            HandleSet handles = GetDriverHandles();
+            if (handles == null) return;
+
+            if (handles.PowerNotch != 0) handles.PowerNotch = 0;
+            if (handles.ReverserPosition != ReverserPosition.N) handles.ReverserPosition = ReverserPosition.N;
+
+            NotchInfo notchInfo = handles.NotchInfo;
+            if (notchInfo == null) return;
+            int targetBrake = ResolveOffBrakeNotch(notchInfo);
+            if (handles.BrakeNotch != targetBrake) handles.BrakeNotch = targetBrake;
+        }
+
+        /// <summary>换向器联锁：仅当制动手柄位于 reverser_brake（默认 EB）时才允许改变换向位。</summary>
+        private void ApplyReverserInterlock()
+        {
+            HandleSet handles = GetDriverHandles();
+            if (handles == null) return;
+
+            ReverserPosition current = handles.ReverserPosition;
+            if (!reverserInitialized)
+            {
+                lastReverserPosition = current;
+                reverserInitialized = true;
+                return;
+            }
+            if (current == lastReverserPosition) return;
+            if (!keySwitchOn)
+            {
+                // 钥匙未激活时 ApplyKeyInterlock 已强制换向 N。
+                lastReverserPosition = current;
+                return;
+            }
+
+            NotchInfo notchInfo = handles.NotchInfo;
+            if (notchInfo == null)
+            {
+                lastReverserPosition = current;
+                return;
+            }
+
+            int requiredBrake = ResolveReverserBrakeNotch(notchInfo);
+            if (!LcfCabInterlock.IsReverserChangeAllowed(handles.BrakeNotch, requiredBrake))
+            {
+                handles.ReverserPosition = lastReverserPosition;
+                double now = BveHacker.Scenario?.TimeManager?.TimeMilliseconds ?? Environment.TickCount;
+                if (now - lastReverserRejectLogMs >= 1000)
+                {
+                    lastReverserRejectLogMs = now;
+                    Log($"拒绝切换换向器: 制动手柄不在指定位置（{ReverserBrakeLabel}）");
+                }
+                return;
+            }
+
+            Log($"换向器切换: {lastReverserPosition} -> {current} (制动手柄={handles.BrakeNotch})");
+            lastReverserPosition = current;
+        }
+
+        private bool IsKeySwitchHandlePositionAllowed()
+        {
+            HandleSet handles = GetDriverHandles();
+            if (handles?.NotchInfo == null) return false;
+            int targetBrake = ResolveOffBrakeNotch(handles.NotchInfo);
+            return LcfCabInterlock.IsKeySwitchPositionAllowed(
+                handles.PowerNotch,
+                (int)handles.ReverserPosition,
+                handles.BrakeNotch,
+                targetBrake);
+        }
+
+        private int ResolveOffBrakeNotch(NotchInfo notchInfo)
+        {
+            return LcfCabInterlock.ResolveBrakeNotch(offBrakeSetting, notchInfo.EmergencyBrakeNotch);
+        }
+
+        private int ResolveReverserBrakeNotch(NotchInfo notchInfo)
+        {
+            string setting = string.IsNullOrWhiteSpace(reverserBrakeSetting)
+                ? offBrakeSetting
+                : reverserBrakeSetting;
+            return LcfCabInterlock.ResolveBrakeNotch(setting, notchInfo.EmergencyBrakeNotch);
+        }
+
+        private string OffBrakeLabel => string.IsNullOrWhiteSpace(offBrakeSetting) ? "EB" : offBrakeSetting;
+
+        private string ReverserBrakeLabel
+        {
+            get
+            {
+                string setting = string.IsNullOrWhiteSpace(reverserBrakeSetting)
+                    ? offBrakeSetting
+                    : reverserBrakeSetting;
+                return string.IsNullOrWhiteSpace(setting) ? "EB" : setting;
+            }
+        }
+
+        private HandleSet GetDriverHandles()
+        {
+            try
+            {
+                var cab = BveHacker.Scenario?.Vehicle?.Instruments?.Cab;
+                if (cab?.Handles != null) return cab.Handles;
+            }
+            catch { }
+            try
+            {
+                return BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin?.Handles;
+            }
+            catch { }
+            return null;
+        }
+
+        private bool TryReadCabHandles(out int power, out int brake, out int reverser)
+        {
+            power = brake = reverser = 0;
+            HandleSet handles = GetDriverHandles();
+            if (handles == null) return false;
+            power = handles.PowerNotch;
+            brake = handles.BrakeNotch;
+            reverser = (int)handles.ReverserPosition;
+            return true;
         }
 
         private void HandleBypass()
@@ -456,7 +629,10 @@ namespace Lcf100Dt.VehicleExample
             string r = doorEnable ? "1" : "0";
             string doorLeft = leftOpen ? "开" : "关";
             string doorRight = rightOpen ? "开" : "关";
-            assistantText.Text = $"钥匙:{key} 旁路:{bypass} 门:L{l} R{r} 车门:L{doorLeft} R{doorRight}";
+            string handlesText = TryReadCabHandles(out int power, out int brake, out int reverser)
+                ? $" 手柄:P{power} B{brake} R{reverser}"
+                : "";
+            assistantText.Text = $"钥匙:{key} 旁路:{bypass} 门:L{l} R{r} 车门:L{doorLeft} R{doorRight}{handlesText}";
         }
 
         /// <summary>
@@ -497,11 +673,13 @@ namespace Lcf100Dt.VehicleExample
             catch { }
 
             bool doorEnable = LcfDoorInterface.DoorEnable;
-            string signature = $"{keySwitchOn}|{bypassOn}|{doorEnable}|{leftOpen}|{rightOpen}";
+            bool hasHandles = TryReadCabHandles(out int power, out int brake, out int reverser);
+            string signature = $"{keySwitchOn}|{bypassOn}|{doorEnable}|{leftOpen}|{rightOpen}|{hasHandles}|{power}|{brake}|{reverser}";
             if (signature == lastLoggedState) return;
             lastLoggedState = signature;
             Log($"state: key={(keySwitchOn ? "ON" : "OFF")} bypass={(bypassOn ? "ON" : "OFF")} "
-                + $"doorEnable={doorEnable} doors=L:{leftOpen}/R:{rightOpen}");
+                + $"doorEnable={doorEnable} doors=L:{leftOpen}/R:{rightOpen} "
+                + (hasHandles ? $"handles=P{power}/B{brake}/R{reverser}" : "handles=n/a"));
         }
 
         private double CurrentSpeedKmh()

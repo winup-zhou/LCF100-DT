@@ -24,6 +24,7 @@ namespace Lcf100Dt.Tests
             Run("ATP fault self-test and simulated fault", TestAtpFault);
             Run("Self-test inhibits ATP outputs and code-valid lamp in any mode", TestSelfTestInhibit);
             Run("Traction cut: neutral and ATP self-test, released in EUM/RM/CM", TestTractionPolicy);
+            Run("Cab interlock: key position, reverser brake and off-brake form", TestCabInterlock);
             Run("PSD open/close delay and communication state", TestPsdSimulator);
             Run("PSD start delay + movement duration, IsMoving and TargetOpen", TestPsdMovingAndDurations);
             Run("PSD communication runs through car-door closing only", TestPsdCommunicationWindow);
@@ -365,6 +366,26 @@ namespace Lcf100Dt.Tests
             False(o.EmergencyBrakeActive, "RM 0.0: EB releases after stop");
             False(o.ServiceBrakeActive, "RM 0.0: service brake off");
 
+            // RM reverse: manual limit 20 km/h (forward is 25): alarm >17, service >18, EB >=20.
+            o = model.Update(500, code74_73, 0.0, true, -1, false, false, false, false);
+            Equal(200, o.TargetSpeedDeciKmh, "RM reverse target 20");
+            Equal(20.0, o.MaxSafeSpeedKmh, "RM reverse max safe speed 20");
+            Equal(18.0, o.ServiceBrakeOnThresholdKmh, "RM reverse service brake on at 18");
+            Equal(17.0, o.ServiceBrakeOffThresholdKmh, "RM reverse service brake off at 17");
+            Equal(20.0, o.EmergencyBrakeThresholdKmh, "RM reverse EB at 20");
+            o = model.Update(600, code74_73, 17.1, true, -1, false, false, false, false);
+            True(o.OverspeedAlarm, "RM reverse 17.1: alarm");
+            True(o.TractionCut, "RM reverse 17.1: traction cut");
+            False(o.ServiceBrakeActive, "RM reverse 17.1: below 18");
+            False(o.EmergencyBrakeActive, "RM reverse 17.1: below 20");
+            o = model.Update(700, code74_73, 18.1, true, -1, false, false, false, false);
+            True(o.ServiceBrakeActive, "RM reverse 18.1: service brake");
+            False(o.EmergencyBrakeActive, "RM reverse 18.1: no EB");
+            o = model.Update(800, code74_73, 20.0, true, -1, false, false, false, false);
+            True(o.EmergencyBrakeActive, "RM reverse 20.0: EB");
+            o = model.Update(900, code74_73, 0.0, true, -1, false, false, false, false);
+            False(o.EmergencyBrakeActive, "RM reverse 0.0: EB releases after stop");
+
             // CM 20/0: target 0 (alarm at any movement), MSS 20 (service >18, EB >=20).
             model = new LcfOnboardModel();
             model.RotateMode(+1);
@@ -512,6 +533,27 @@ namespace Lcf100Dt.Tests
             LcfOnboardModel model = new LcfOnboardModel(); // default 20s self-test
             LcfSpeedCodes.TryByIndex(18, out LcfSpeedCode code18); // 74/73
 
+            // Not ready before self-test (cab inactive / reverser not forward):
+            // outputs inhibited, fault lamp off, traction cut; not "self-test active".
+            LcfOnboardModel pre = new LcfOnboardModel();
+            pre.RotateMode(+1);
+            pre.RotateMode(+1); // CM
+            LcfOnboardOutputs p = pre.Update(
+                0, code18, 50.0, false, -1,
+                false, false, false, false,
+                atpInhibited: true);
+            True(p.AtpInhibited, "not ready: ATP inhibited");
+            False(p.SelfTestActive, "not ready: self-test not running yet");
+            False(p.AtpFault, "not ready: fault lamp off");
+            False(p.CodeValidLamp, "not ready: code-valid lamp off");
+            False(p.OverspeedAlarm, "not ready: no overspeed alarm");
+            False(p.Running, "not ready: running lamp off");
+            Equal(0, p.TargetSpeedDeciKmh, "not ready: target 0");
+            Equal(0, p.ActualSpeedDeciKmh, "not ready: actual speed needle 0");
+            True(p.TractionCut, "not ready: traction cut");
+            False(p.ServiceBrakeActive, "not ready: no service brake");
+            False(p.EmergencyBrakeActive, "not ready: no EB");
+
             // 0 position during self-test: code-valid lamp must stay off and nothing runs.
             LcfOnboardOutputs o = model.Update(1000, code18, 0.0, false, 1000.0, false, false, false, false);
             True(o.SelfTestActive, "self-test active");
@@ -579,6 +621,31 @@ namespace Lcf100Dt.Tests
             True(LcfTractionPolicy.CutTraction(LcfMode.Neutral, true), "self-test cuts traction in 0");
             True(LcfTractionPolicy.CutTraction(LcfMode.RM, true), "self-test cuts traction in RM");
             True(LcfTractionPolicy.CutTraction(LcfMode.CM, true), "self-test cuts traction in CM");
+        }
+
+        private static void TestCabInterlock()
+        {
+            // Key switch allowed only at Power N, Reverser N, Brake = off_brake (EB by default).
+            True(LcfCabInterlock.IsKeySwitchPositionAllowed(0, 0, 9, 9), "key allowed at N + EB");
+            False(LcfCabInterlock.IsKeySwitchPositionAllowed(1, 0, 9, 9), "key blocked with traction");
+            False(LcfCabInterlock.IsKeySwitchPositionAllowed(0, 1, 9, 9), "key blocked with reverser forward");
+            False(LcfCabInterlock.IsKeySwitchPositionAllowed(0, -1, 9, 9), "key blocked with reverser reverse");
+            False(LcfCabInterlock.IsKeySwitchPositionAllowed(0, 0, 8, 9), "key blocked with brake not at off_brake");
+            True(LcfCabInterlock.IsKeySwitchPositionAllowed(0, 0, 0, 0), "off_brake=N form allows N + N");
+
+            // Reverser may change only when the brake handle is at reverser_brake (EB by default).
+            True(LcfCabInterlock.IsReverserChangeAllowed(9, 9), "reverser allowed at EB");
+            False(LcfCabInterlock.IsReverserChangeAllowed(8, 9), "reverser blocked at brake notch 8");
+            False(LcfCabInterlock.IsReverserChangeAllowed(0, 9), "reverser blocked at neutral brake");
+
+            // off_brake / reverser_brake settings: N-family -> 0, EB-family/default -> emergency notch.
+            Equal(9, LcfCabInterlock.ResolveBrakeNotch("EB", 9), "EB setting");
+            Equal(9, LcfCabInterlock.ResolveBrakeNotch("emergency", 9), "emergency setting");
+            Equal(0, LcfCabInterlock.ResolveBrakeNotch("N", 9), "N setting");
+            Equal(0, LcfCabInterlock.ResolveBrakeNotch("neutral", 9), "neutral setting");
+            Equal(0, LcfCabInterlock.ResolveBrakeNotch("0", 9), "zero setting");
+            Equal(9, LcfCabInterlock.ResolveBrakeNotch("", 9), "empty setting defaults to EB");
+            Equal(9, LcfCabInterlock.ResolveBrakeNotch(null, 9), "null setting defaults to EB");
         }
 
         private static PsdStation[] MakeStation(double stop = 0.0, bool fault = false)

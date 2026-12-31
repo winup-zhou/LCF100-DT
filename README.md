@@ -21,7 +21,7 @@
 | `LCF100-DT/` | 车辆插件：车载 ATP 面板、声音、模式开关、最大安全速度防护与牵引切除 |
 | `LCF100-DT.Map/` | 共享模型与 MAP 插件：速度码、信号补丁、站台门模拟、只读与控制接口 |
 | `LCF100-DT.VehicleExample/` | 车辆侧示例：钥匙激活、门控、门控旁路、开门允许灯 |
-| `Tests/LCF100-DT.Tests/` | 无 BVE 依赖的单元测试（21 项） |
+| `Tests/LCF100-DT.Tests/` | 无 BVE 依赖的单元测试（22 项） |
 | `scripts/` | 贴图/声音生成、测试线路与部署辅助脚本（依赖未包含的 Assets / TestScenario / Config） |
 
 ## 运行要求

@@ -2,7 +2,8 @@
 
 `LCF100-DT.Map.dll` 包含三部分：
 
-1. 共享模型与接口：速度码表、车载显示与防护模型、PSD 模拟、只读/控制接口；
+1. 共享模型与接口：速度码表、车载显示与防护模型、驾驶室/钥匙接口与联锁规则（`LcfCabInterface`、
+   `LcfCabInterlock`）、PSD 模拟、只读/控制接口；
 2. MAP 轨旁插件（`LcfMapPlugin`）：读取 BVE 速度码与车门、维护 PSD 状态、打信号补丁；
 3. `LCF100-DT` 与 `LCF100-DT.VehicleExample` 引用的公共类型。
 

@@ -52,6 +52,7 @@ namespace Lcf100Dt.Map
         public bool DoorEnable;
         public bool BuzzerSoundActive;
         public bool SelfTestActive;
+        public bool AtpInhibited;
         public bool TractionCut;
         public bool TractionCutRaw;
         public bool ServiceBrakeActive;
@@ -134,18 +135,22 @@ namespace Lcf100Dt.Map
             bool psdFault,
             bool doorEnable = false,
             bool brakeApplied = false,
-            int driverPowerNotch = 0)
+            int driverPowerNotch = 0,
+            bool atpInhibited = false)
         {
             double speed = Math.Abs(speedKmh);
             bool hasCode = currentCode.IsValid;
             bool selfTestActive = settings.SelfTestSeconds > 0.0
                 && selfTestElapsedMs >= 0.0
                 && selfTestElapsedMs < settings.SelfTestSeconds * 1000.0;
+            // ATP 未就绪：自检进行中，或尚未满足自检条件（驾驶室未激活/换向手柄不在前位等）。
+            // 未就绪期间整机不工作、无故障闪灯；自检进行中额外点亮 ATP 故障灯闪烁。
+            bool inhibit = atpInhibited || selfTestActive;
 
             double target;
-            if (selfTestActive)
+            if (inhibit)
             {
-                // ATP 自检期间整机不进入运行：即使模式开关被打到 RM/CM，
+                // ATP 未就绪/自检期间整机不进入运行：即使模式开关被打到 RM/CM，
                 // 也不输出目标速度、运行/零目标指示、超速报警和实际速度。
                 target = 0.0;
             }
@@ -163,10 +168,10 @@ namespace Lcf100Dt.Map
             }
 
             // 运行灯仅在 CM 位且目标速度 > 0 时点亮；RM 模式虽有目标速度（25/20 km/h），但不点运行灯。
-            bool running = !selfTestActive && Mode == LcfMode.CM && target > 0.001;
-            bool zeroTarget = !selfTestActive && Mode == LcfMode.CM && target <= 0.001;
+            bool running = !inhibit && Mode == LcfMode.CM && target > 0.001;
+            bool zeroTarget = !inhibit && Mode == LcfMode.CM && target <= 0.001;
 
-            bool protectionActive = !selfTestActive && (Mode == LcfMode.CM || Mode == LcfMode.RM);
+            bool protectionActive = !inhibit && (Mode == LcfMode.CM || Mode == LcfMode.RM);
 
             // 13 号线课件：速度码 A/B 中 A 为当前闭塞最高安全速度，B 为下一闭塞目标速度。
             // 报警/切除牵引按目标速度 B；最大常用制动与紧急制动按最高安全速度 A。
@@ -244,7 +249,7 @@ namespace Lcf100Dt.Map
             }
 
             bool overspeedTractionCut = protectionActive && OverspeedWarning;
-            bool rawTractionCut = LcfTractionPolicy.CutTraction(Mode, selfTestActive)
+            bool rawTractionCut = LcfTractionPolicy.CutTraction(Mode, inhibit)
                                   || overspeedTractionCut
                                   || ServiceBrakeActive
                                   || EmergencyBrakeActive;
@@ -292,7 +297,7 @@ namespace Lcf100Dt.Map
             }
 
             bool codeValidLamp = hasCode
-                && !selfTestActive
+                && !inhibit
                 && Mode != LcfMode.CM
                 && LcfTime.IsBlinkOnAt(timeMs, settings.CodeValidBlinkPeriodMs);
 
@@ -303,7 +308,7 @@ namespace Lcf100Dt.Map
 
             int targetDeci = Math.Max(0, (int)Math.Round(target * 10.0));
             // 模式开关在 0 位或 ATP 自检期间速度表不工作：实际速度针输出为 0。
-            int actualDeci = selfTestActive || Mode == LcfMode.Neutral
+            int actualDeci = inhibit || Mode == LcfMode.Neutral
                 ? 0
                 : Math.Max(0, (int)Math.Round(speed * 10.0));
 
@@ -329,6 +334,7 @@ namespace Lcf100Dt.Map
                 DoorEnable = doorEnable,
                 BuzzerSoundActive = soundActive,
                 SelfTestActive = selfTestActive,
+                AtpInhibited = inhibit,
                 TractionCut = tractionCut,
                 TractionCutRaw = rawTractionCut,
                 ServiceBrakeActive = ServiceBrakeActive,

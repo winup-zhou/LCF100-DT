@@ -12,8 +12,9 @@ namespace Lcf100Dt
 {
     /// <summary>
     /// LCF100-DT 车载 ATP 显示/声音插件（BveEX 车辆插件）。
-    /// 输出面板与声音；模式 0 位及 ATP 自检期间切除牵引（PowerNotch=0），
-    /// 不施加制动，也不在 EUM/RM/CM 下干预司机手柄。速度码和 PSD 状态由轨旁 MAP 插件提供。
+    /// 输出面板与声音；模式 0 位、ATP 未就绪/自检期间切除牵引；超速与最大安全速度防护时
+    /// 切除牵引并施加常用/紧急制动。ATP 自检仅在驾驶室钥匙激活且换向手柄在前位时进行；
+    /// 速度码和 PSD 状态由轨旁 MAP 插件提供。
     /// </summary>
     [Plugin(PluginType.VehiclePlugin)]
     public sealed class PluginMain : AssemblyPluginBase
@@ -28,6 +29,8 @@ namespace Lcf100Dt
         private bool cwKeyDown;
         private bool scenarioActive;
         private double selfTestStartMs = -1;
+        private bool selfTestPassed;
+        private string lastSelfTestStatus = "";
         private SoundPlayMode? lastBuzzerDesiredMode;
 
         private string lastSignature = "";
@@ -58,8 +61,9 @@ namespace Lcf100Dt
             if (panel == null) return;
 
             double nowMs = state.Time.TotalMilliseconds;
-            if (selfTestStartMs < 0) selfTestStartMs = nowMs;
-            double selfTestElapsed = LcfTime.ForwardDeltaMs(selfTestStartMs, nowMs);
+            bool cabActive = LcfCabInterface.KeySwitchOn;
+            bool reverserForward = ReadReverserForward();
+            UpdateSelfTest(nowMs, cabActive, reverserForward, out double selfTestElapsed, out bool atpInhibited);
             bool reverse = ReadReverse();
             bool brakeApplied = ReadBrakeApplied();
             int driverPowerNotch = ReadDriverPowerNotch();
@@ -81,7 +85,8 @@ namespace Lcf100Dt
                     PsdInterface.IsFault,
                     LcfDoorInterface.DoorEnable,
                     brakeApplied,
-                    driverPowerNotch);
+                    driverPowerNotch,
+                    atpInhibited);
             }
 
             WritePanel(panel, config.PanelTargetSpeed, output.TargetSpeedDeciKmh);
@@ -118,18 +123,22 @@ namespace Lcf100Dt
                 model.Reset();
             }
             selfTestStartMs = -1;
+            selfTestPassed = false;
+            lastSelfTestStatus = "";
             scenarioActive = true;
             lastSignature = "";
             lastBuzzerDesiredMode = null;
             ccwKeyDown = false;
             cwKeyDown = false;
-            LcfLog.Write("ScenarioCreated; mode default = 0 position; self-test starts on first tick");
+            LcfLog.Write("ScenarioCreated; mode default = 0 position; self-test awaits cab active + reverser forward");
         }
 
         private void OnScenarioClosed(EventArgs e)
         {
             scenarioActive = false;
             selfTestStartMs = -1;
+            selfTestPassed = false;
+            lastSelfTestStatus = "";
             lastBuzzerDesiredMode = null;
             ccwKeyDown = false;
             cwKeyDown = false;
@@ -145,17 +154,109 @@ namespace Lcf100Dt
             catch { }
         }
 
+        /// <summary>
+        /// ATP 自检门控：必须驾驶室钥匙激活且换向手柄在前位。
+        /// 条件不满足时 ATP 未就绪（整机不工作、牵引切除、故障灯不闪）；
+        /// 条件满足后开始 20s 自检（故障灯 500ms 闪）；中途失去条件则重新计时。
+        /// 钥匙关闭后 ATP 复位未就绪，再次激活需重新自检。
+        /// </summary>
+        private void UpdateSelfTest(
+            double nowMs,
+            bool cabActive,
+            bool reverserForward,
+            out double elapsedMs,
+            out bool atpInhibited)
+        {
+            elapsedMs = -1;
+            string status;
+            if (!cabActive)
+            {
+                selfTestPassed = false;
+                selfTestStartMs = -1;
+                atpInhibited = true;
+                status = "waiting: cab inactive";
+            }
+            else if (config.Logic.SelfTestSeconds <= 0.0)
+            {
+                selfTestPassed = true;
+                selfTestStartMs = -1;
+                atpInhibited = false;
+                status = "disabled";
+            }
+            else if (selfTestPassed)
+            {
+                atpInhibited = false;
+                status = "passed";
+            }
+            else if (!reverserForward)
+            {
+                selfTestStartMs = -1;
+                atpInhibited = true;
+                status = "waiting: reverser not forward";
+            }
+            else
+            {
+                if (selfTestStartMs < 0) selfTestStartMs = nowMs;
+                elapsedMs = LcfTime.ForwardDeltaMs(selfTestStartMs, nowMs);
+                if (elapsedMs >= config.Logic.SelfTestSeconds * 1000.0)
+                {
+                    selfTestPassed = true;
+                    selfTestStartMs = -1;
+                    elapsedMs = -1;
+                    atpInhibited = false;
+                    status = "passed";
+                }
+                else
+                {
+                    atpInhibited = true;
+                    status = "running";
+                }
+            }
+
+            if (status != lastSelfTestStatus)
+            {
+                lastSelfTestStatus = status;
+                if (status == "running")
+                    LcfLog.Write($"ATP self-test started (cab active, reverser forward, {config.Logic.SelfTestSeconds:F0}s)");
+                else if (status == "passed")
+                    LcfLog.Write("ATP self-test passed");
+                else
+                    LcfLog.Write("ATP self-test: " + status);
+            }
+        }
+
+        private bool ReadReverserForward()
+        {
+            try
+            {
+                var cab = BveHacker.Scenario?.Vehicle?.Instruments?.Cab;
+                if (cab?.Handles != null) return cab.Handles.ReverserPosition == ReverserPosition.F;
+            }
+            catch { }
+            try
+            {
+                var handles = BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin?.Handles;
+                return handles != null && handles.ReverserPosition == ReverserPosition.F;
+            }
+            catch { }
+            return false;
+        }
+
         private bool ReadReverse()
         {
+            try
+            {
+                var cab = BveHacker.Scenario?.Vehicle?.Instruments?.Cab;
+                if (cab?.Handles != null) return cab.Handles.ReverserPosition == ReverserPosition.B;
+            }
+            catch { }
             try
             {
                 var handles = BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin?.Handles;
                 return handles != null && handles.ReverserPosition == ReverserPosition.B;
             }
-            catch
-            {
-                return false;
-            }
+            catch { }
+            return false;
         }
 
         /// <summary>
@@ -390,6 +491,7 @@ namespace Lcf100Dt
                 output.Running, output.ZeroTargetSpeed, output.OverspeedAlarm,
                 output.AtpFault, output.PsdAligned, output.PsdCommunication, output.PsdFault,
                 output.DoorEnable, brakeApplied, output.SelfTestActive,
+                output.AtpInhibited,
                 output.TractionCut, output.TractionCutRaw, output.ServiceBrakeActive, output.EmergencyBrakeActive,
                 handles);
             if (signature == lastSignature) return;
@@ -398,7 +500,7 @@ namespace Lcf100Dt
                          + $"target={output.TargetSpeedDeciKmh / 10.0:F1} actual={state.Speed:F1} "
                          + $"running={output.Running} zeroTarget={output.ZeroTargetSpeed} "
                          + $"overspeed={output.OverspeedAlarm} atpFault={output.AtpFault} "
-                         + $"selfTest={output.SelfTestActive} brake={brakeApplied} "
+                         + $"selfTest={output.SelfTestActive} atpInhibited={output.AtpInhibited} brake={brakeApplied} "
                          + $"tractionCut={output.TractionCut} tractionCutRaw={output.TractionCutRaw} "
                          + $"serviceBrake={output.ServiceBrakeActive} "
                          + $"emergencyBrake={output.EmergencyBrakeActive} mss={output.MaxSafeSpeedKmh:F1} "
