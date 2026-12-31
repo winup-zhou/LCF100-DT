@@ -36,6 +36,7 @@ namespace Lcf100Dt.Tests
             Run("PSD communication blinks only while opening/closing", TestPsdCommunicationBlink);
             Run("Door state reader: open target vs closing from BVE raw fields", TestDoorStateReader);
             Run("PSD external control: delay override, closing flag and release", TestPsdExternalControl);
+            Run("Output mask interface: enable/disable, set and reset", TestOutputMaskInterface);
 
             Console.WriteLine();
             Console.WriteLine($"Tests passed: {passed}, failed: {failed}");
@@ -1116,6 +1117,40 @@ namespace Lcf100Dt.Tests
             False(s.CommunicationActive, "BVE fallback: communication off when doors closed");
 
             PsdControlInterface.Reset();
+        }
+
+        private static void TestOutputMaskInterface()
+        {
+            LcfOutputMaskInterface.Reset();
+            try
+            {
+                False(LcfOutputMaskInterface.IsOutputMasked, "default unmasked");
+
+                LcfOutputMaskInterface.Enable();
+                True(LcfOutputMaskInterface.IsOutputMasked, "Enable() masks output");
+                LcfOutputMaskInterface.Enable();
+                True(LcfOutputMaskInterface.IsOutputMasked, "Enable() is idempotent");
+
+                LcfOutputMaskInterface.Disable();
+                False(LcfOutputMaskInterface.IsOutputMasked, "Disable() unmasks output");
+                LcfOutputMaskInterface.Disable();
+                False(LcfOutputMaskInterface.IsOutputMasked, "Disable() is idempotent");
+
+                LcfOutputMaskInterface.SetOutputMasked(true);
+                True(LcfOutputMaskInterface.IsOutputMasked, "SetOutputMasked(true)");
+                LcfOutputMaskInterface.SetOutputMasked(false);
+                False(LcfOutputMaskInterface.IsOutputMasked, "SetOutputMasked(false)");
+
+                LcfOutputMaskInterface.Enable();
+                LcfOutputMaskInterface.Reset();
+                False(LcfOutputMaskInterface.IsOutputMasked, "Reset() clears mask");
+                LcfOutputMaskInterface.Reset();
+                False(LcfOutputMaskInterface.IsOutputMasked, "Reset() is idempotent");
+            }
+            finally
+            {
+                LcfOutputMaskInterface.Reset();
+            }
         }
 
         private static void Run(string name, Action test)

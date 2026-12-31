@@ -31,6 +31,16 @@
 清除超速/常用制动/EB/牵引锁存状态；自检按 `Started` 的 `DefaultBrakePosition` 处理：
 初始 N+EB 需重新自检，非 N+EB 直接视为已完成。车辆侧示例按 CASCO 示例用位置突变（>100 m）检测跳站并处理钥匙。
 
+## 输出屏蔽（`LcfOutputMaskInterface`）
+
+为“新旧信号系统转换”预留：其他插件调用 `LCF100-DT.Map` 中的 `LcfOutputMaskInterface.Enable()` 后，
+本插件停止写入 ATS 手柄（`AtsHandles`），不再施加牵引切除、常用/紧急制动、定速禁用等干预，
+由新系统自行控制手柄；`Disable()` 后下一 Tick 恢复写入。
+
+- 进入屏蔽时**不清零面板、不停蜂鸣、不改写手柄**；面板 300–312、蜂鸣声音与内部模式/自检/防护计算照常。
+- 车辆侧示例（钥匙/门控/联锁、`ats313`）与 MAP/PSD 不受影响。
+- 场景关闭时自动 `Reset()`。接口定义与示例见 [LCF100-DT.Map/README.md](../LCF100-DT.Map/README.md)。
+
 ## 最大安全速度防护
 
 速度码 `A/B`：`A` 为当前闭塞最高安全速度（MSS），`B` 为下一闭塞目标速度。

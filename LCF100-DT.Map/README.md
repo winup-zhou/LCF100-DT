@@ -3,7 +3,7 @@
 `LCF100-DT.Map.dll` 包含三部分：
 
 1. 共享模型与接口：速度码表、车载显示与防护模型、驾驶室/钥匙接口与联锁规则（`LcfCabInterface`、
-   `LcfCabInterlock`）、PSD 模拟、只读/控制接口；
+   `LcfCabInterlock`）、PSD 模拟、只读/控制接口、输出屏蔽接口（`LcfOutputMaskInterface`）；
 2. MAP 轨旁插件（`LcfMapPlugin`）：读取 BVE 速度码与车门、维护 PSD 状态、打信号补丁；
 3. `LCF100-DT` 与 `LCF100-DT.VehicleExample` 引用的公共类型。
 
@@ -126,6 +126,34 @@ PsdControlInterface.Release();
   或 `SetDoorState`。
 - 接口只接管车门输入与延时，不改写只读状态，也不能直接设置 `IsOpen`。
 - 场景切换时 MAP 自动 `Reset()`。
+
+## 输出屏蔽接口 `LcfOutputMaskInterface`
+
+为“新旧信号系统转换”预留的静态、线程安全开关。启用后 LCF100-DT 停止写入 ATS 手柄
+（`AtsHandles`），由新系统自行控制手柄；默认不屏蔽。
+
+```csharp
+using Lcf100Dt.Map;
+
+LcfOutputMaskInterface.Enable();                 // 启用屏蔽
+bool masked = LcfOutputMaskInterface.IsOutputMasked;
+LcfOutputMaskInterface.SetOutputMasked(false);   // 等价 Disable()
+LcfOutputMaskInterface.Reset();                  // 清除（场景关闭时自动）
+```
+
+| 成员 | 说明 |
+| --- | --- |
+| `IsOutputMasked` | 当前是否启用输出屏蔽 |
+| `Enable()` / `Disable()` / `SetOutputMasked(bool)` | 启用、解除、设置屏蔽；幂等 |
+| `Reset()` | 清除屏蔽（LCF100-DT 在场景关闭时自动调用） |
+
+- **仅屏蔽 `AtsHandles` 写入**：屏蔽期间跳过 LCF100-DT 的 `ApplyAtsProtection`，不再施加牵引切除、
+  常用/紧急制动、定速禁用等手柄干预，也不把手柄恢复为司机输入。
+- **进入屏蔽时不做面板重置**：不清零面板、不停蜂鸣、不改写手柄；面板 300–312、蜂鸣声音与内部
+  模式/自检/防护状态照常运行与输出；车辆侧示例（钥匙/门控/联锁、`ats313`）与 MAP/PSD 不受影响。
+- 解除后下一次 Tick 恢复按内部当前状态写入 `AtsHandles`。
+- 接口只提供开关；“新旧信号系统转换”的判定与转换逻辑由后续控制插件实现。
+- 场景关闭时由 LCF100-DT 自动 `Reset()`，避免屏蔽状态带入下一场景。
 
 ## 日志
 

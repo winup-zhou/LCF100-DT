@@ -33,6 +33,7 @@ namespace Lcf100Dt
         private string lastSelfTestStatus = "";
         private bool scenarioReadyForJumpDetection;
         private SoundPlayMode? lastBuzzerDesiredMode;
+        private bool lastOutputMasked;
 
         private string lastSignature = "";
 
@@ -61,6 +62,15 @@ namespace Lcf100Dt
             var panel = native.AtsPanelArray;
             var sound = native.AtsSoundArray;
             if (panel == null) return;
+
+            bool outputMasked = LcfOutputMaskInterface.IsOutputMasked;
+            if (outputMasked != lastOutputMasked)
+            {
+                lastOutputMasked = outputMasked;
+                LcfLog.Write(outputMasked
+                    ? "Output mask enabled: ATS handle writes suppressed; panel/sound outputs continue"
+                    : "Output mask disabled: ATS handle writes resumed");
+            }
 
             double nowMs = state.Time.TotalMilliseconds;
             bool cabActive = LcfCabInterface.KeySwitchOn;
@@ -106,7 +116,8 @@ namespace Lcf100Dt
             WritePanel(panel, config.PanelPsdFault, output.PsdFault ? 1 : 0);
 
             UpdateBuzzerSound(sound, output.BuzzerSoundActive);
-            ApplyAtsProtection(output);
+            // 输出屏蔽仅抑制对 AtsHandles 的写入；面板 300–312、蜂鸣声音和内部防护计算照常。
+            if (!outputMasked) ApplyAtsProtection(output);
 
             LogOutputChanges(state, output, brakeApplied);
         }
@@ -129,6 +140,7 @@ namespace Lcf100Dt
             selfTestPassed = false;
             lastSelfTestStatus = "";
             scenarioReadyForJumpDetection = true;
+            lastOutputMasked = false;
             scenarioActive = true;
             lastSignature = "";
             lastBuzzerDesiredMode = null;
@@ -144,6 +156,8 @@ namespace Lcf100Dt
             selfTestPassed = false;
             lastSelfTestStatus = "";
             scenarioReadyForJumpDetection = false;
+            lastOutputMasked = false;
+            LcfOutputMaskInterface.Reset();
             lastBuzzerDesiredMode = null;
             ccwKeyDown = false;
             cwKeyDown = false;
