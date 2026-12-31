@@ -1,0 +1,435 @@
+using System;
+using System.Windows.Forms;
+
+using BveEx.Extensions.Native;
+using BveEx.PluginHost;
+using BveEx.PluginHost.Plugins;
+using BveTypes.ClassWrappers;
+
+using Lcf100Dt.Map;
+
+namespace Lcf100Dt
+{
+    /// <summary>
+    /// LCF100-DT 车载 ATP 显示/声音插件（BveEX 车辆插件）。
+    /// 输出面板与声音；模式 0 位及 ATP 自检期间切除牵引（PowerNotch=0），
+    /// 不施加制动，也不在 EUM/RM/CM 下干预司机手柄。速度码和 PSD 状态由轨旁 MAP 插件提供。
+    /// </summary>
+    [Plugin(PluginType.VehiclePlugin)]
+    public sealed class PluginMain : AssemblyPluginBase
+    {
+        private readonly LcfConfig config;
+        private readonly LcfOnboardModel model = new LcfOnboardModel();
+        private readonly INative native;
+        private readonly object modelSync = new object();
+
+        private bool keyHooksAttached;
+        private bool ccwKeyDown;
+        private bool cwKeyDown;
+        private bool scenarioActive;
+        private double selfTestStartMs = -1;
+        private SoundPlayMode? lastBuzzerDesiredMode;
+
+        private string lastSignature = "";
+
+        public PluginMain(PluginBuilder builder) : base(builder)
+        {
+            config = LcfConfig.Load();
+            LcfLog.Initialize(config.PluginDir, config.LogFile);
+            native = Extensions.GetExtension<INative>();
+            model = new LcfOnboardModel(config.Logic);
+
+            BveHacker.ScenarioCreated += OnScenarioCreated;
+            BveHacker.ScenarioClosed += OnScenarioClosed;
+            TryAttachKeyHooks();
+
+            LcfLog.Write("LCF100-DT vehicle plugin loaded. version=" + typeof(PluginMain).Assembly.GetName().Version
+                         + $", keys: ccw={config.ModeCounterClockwise}, cw={config.ModeClockwise}");
+        }
+
+        public override void Tick(TimeSpan elapsed)
+        {
+            TryAttachKeyHooks();
+            if (!scenarioActive || native == null || !native.IsAvailable) return;
+            VehicleState state = native.VehicleState;
+            if (state == null) return;
+            var panel = native.AtsPanelArray;
+            var sound = native.AtsSoundArray;
+            if (panel == null) return;
+
+            double nowMs = state.Time.TotalMilliseconds;
+            if (selfTestStartMs < 0) selfTestStartMs = nowMs;
+            double selfTestElapsed = LcfTime.ForwardDeltaMs(selfTestStartMs, nowMs);
+            bool reverse = ReadReverse();
+            bool brakeApplied = ReadBrakeApplied();
+            int driverPowerNotch = ReadDriverPowerNotch();
+            int signalIndex = ReadCurrentSignalIndex();
+            LcfSpeedCodes.TryByIndex(signalIndex, out LcfSpeedCode currentCode);
+
+            LcfOnboardOutputs output;
+            lock (modelSync)
+            {
+                output = model.Update(
+                    nowMs,
+                    currentCode,
+                    state.Speed,
+                    reverse,
+                    selfTestElapsed,
+                    PsdInterface.HasPlatformDoors,
+                    PsdInterface.StopAligned,
+                    PsdInterface.CommunicationActive,
+                    PsdInterface.IsFault,
+                    LcfDoorInterface.DoorEnable,
+                    brakeApplied,
+                    driverPowerNotch);
+            }
+
+            WritePanel(panel, config.PanelTargetSpeed, output.TargetSpeedDeciKmh);
+            WritePanel(panel, config.PanelActualSpeed, output.ActualSpeedDeciKmh);
+            WritePanel(panel, config.PanelRunning, output.Running ? 1 : 0);
+            WritePanel(panel, config.PanelZeroTarget, output.ZeroTargetSpeed ? 1 : 0);
+            WritePanel(panel, config.PanelOverspeedAlarm, output.OverspeedAlarm ? 1 : 0);
+            WritePanel(panel, config.PanelOverspeedBuzzer, output.OverspeedBuzzer ? 1 : 0);
+            WritePanel(panel, config.PanelAtpFault, output.AtpFault ? 1 : 0);
+            WritePanel(panel, config.PanelCodeValid, output.CodeValidLamp ? 1 : 0);
+            WritePanel(panel, config.PanelModeSwitch, output.ModePosition);
+            WritePanel(panel, config.PanelPsdRunning, output.PsdRunning ? 1 : 0);
+            WritePanel(panel, config.PanelPsdAligned, output.PsdAligned ? 1 : 0);
+            WritePanel(panel, config.PanelPsdCommunication, output.PsdCommunication ? 1 : 0);
+            WritePanel(panel, config.PanelPsdFault, output.PsdFault ? 1 : 0);
+
+            UpdateBuzzerSound(sound, output.BuzzerSoundActive);
+            ApplyAtsProtection(output);
+
+            LogOutputChanges(state, output, brakeApplied);
+        }
+
+        public override void Dispose()
+        {
+            BveHacker.ScenarioCreated -= OnScenarioCreated;
+            BveHacker.ScenarioClosed -= OnScenarioClosed;
+            ReleaseKeyHooks();
+        }
+
+        private void OnScenarioCreated(ScenarioCreatedEventArgs e)
+        {
+            lock (modelSync)
+            {
+                model.Reset();
+            }
+            selfTestStartMs = -1;
+            scenarioActive = true;
+            lastSignature = "";
+            lastBuzzerDesiredMode = null;
+            ccwKeyDown = false;
+            cwKeyDown = false;
+            LcfLog.Write("ScenarioCreated; mode default = 0 position; self-test starts on first tick");
+        }
+
+        private void OnScenarioClosed(EventArgs e)
+        {
+            scenarioActive = false;
+            selfTestStartMs = -1;
+            lastBuzzerDesiredMode = null;
+            ccwKeyDown = false;
+            cwKeyDown = false;
+            try
+            {
+                if (native != null && native.IsAvailable)
+                {
+                    var sound = native.AtsSoundArray;
+                    if (sound != null && config.SoundOverspeedBuzzer >= 0 && config.SoundOverspeedBuzzer < sound.Count)
+                        sound[config.SoundOverspeedBuzzer] = SoundPlayMode.Stop.ToCommand();
+                }
+            }
+            catch { }
+        }
+
+        private bool ReadReverse()
+        {
+            try
+            {
+                var handles = BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin?.Handles;
+                return handles != null && handles.ReverserPosition == ReverserPosition.B;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 制动已施加：司机手柄或 ATS 手柄的制动位大于 0（含常用/紧急制动）。
+        /// 八通线操规：超速音响报警期间司机置于制动位后切除音响，只保留报警灯。
+        /// </summary>
+        private bool ReadBrakeApplied()
+        {
+            try
+            {
+                var cab = BveHacker.Scenario?.Vehicle?.Instruments?.Cab;
+                if (cab?.Handles != null && cab.Handles.BrakeNotch > 0) return true;
+            }
+            catch { }
+            try
+            {
+                var ats = BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin;
+                if (ats?.Handles != null && ats.Handles.BrakeNotch > 0) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>司机牵引手柄级位（用于 EB 锁存：停车且牵引回零后才允许缓解）。</summary>
+        private int ReadDriverPowerNotch()
+        {
+            try
+            {
+                var cab = BveHacker.Scenario?.Vehicle?.Instruments?.Cab;
+                if (cab?.Handles != null) return Math.Max(0, cab.Handles.PowerNotch);
+            }
+            catch { }
+            try
+            {
+                var ats = BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin;
+                if (ats?.Handles != null) return Math.Max(0, ats.Handles.PowerNotch);
+            }
+            catch { }
+            return 0;
+        }
+
+        /// <summary>更新超速蜂鸣声音：循环播放 2s WAV，制动后停止，缓解后恢复。</summary>
+        private void UpdateBuzzerSound(System.Collections.Generic.IList<int> sound, bool active)
+        {
+            if (sound == null) return;
+            int index = config.SoundOverspeedBuzzer;
+            if (index < 0 || index >= sound.Count) return;
+
+            SoundPlayMode mode = SoundPlayCommands.GetMode(sound[index]);
+            SoundPlayMode desired = active ? SoundPlayMode.PlayLooping : SoundPlayMode.Stop;
+            bool needWrite;
+            if (active)
+            {
+                needWrite = mode == SoundPlayMode.Stop || mode == SoundPlayMode.Play;
+            }
+            else
+            {
+                needWrite = mode != SoundPlayMode.Stop;
+            }
+            if (needWrite) sound[index] = desired.ToCommand();
+
+            if (lastBuzzerDesiredMode != desired)
+            {
+                lastBuzzerDesiredMode = desired;
+                LcfLog.Write($"buzzer sound[{index}]: desired={desired}, current={mode}, wrote={needWrite}");
+            }
+        }
+
+        /// <summary>
+        /// 把模型的最大安全速度防护输出写入 ATS 手柄：
+        ///   - TractionCut（0 位/自检/超速报警/常用或紧急制动）→ PowerNotch=0、定速禁用；
+        ///   - ServiceBrakeActive → 至少施加最大常用制动（BrakeNotchCount）；
+        ///   - EmergencyBrakeActive → 施加紧急制动（EmergencyBrakeNotch）；
+        /// 制动取司机手柄与 ATP 请求的较大值，不削弱司机已施加的制动；换向器不修改。
+        /// 未干预时把手柄恢复为司机输入，确保解除防护后列车可正常由司机操纵。
+        /// </summary>
+        private void ApplyAtsProtection(LcfOnboardOutputs output)
+        {
+            try
+            {
+                AtsPlugin ats = BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin;
+                if (ats == null) return;
+                HandleSet atsHandles = ats.AtsHandles;
+                if (atsHandles == null) return;
+                HandleSet driverHandles = ats.Handles;
+                NotchInfo notch = atsHandles.NotchInfo;
+
+                int driverPower = driverHandles?.PowerNotch ?? 0;
+                int driverBrake = driverHandles?.BrakeNotch ?? 0;
+                ConstantSpeedMode driverConstantSpeed = driverHandles?.ConstantSpeedMode ?? ConstantSpeedMode.Disable;
+
+                int requiredBrake = 0;
+                if (output.EmergencyBrakeActive)
+                {
+                    requiredBrake = notch != null
+                        ? notch.EmergencyBrakeNotch
+                        : driverBrake + 1;
+                }
+                else if (output.ServiceBrakeActive)
+                {
+                    requiredBrake = notch != null ? notch.BrakeNotchCount : driverBrake;
+                }
+
+                int power = output.TractionCut ? 0 : driverPower;
+                int brake = Math.Max(driverBrake, requiredBrake);
+                ConstantSpeedMode constantSpeed = output.TractionCut
+                    ? ConstantSpeedMode.Disable
+                    : driverConstantSpeed;
+                if (atsHandles.PowerNotch != power) atsHandles.PowerNotch = power;
+                if (atsHandles.BrakeNotch != brake) atsHandles.BrakeNotch = brake;
+                if (atsHandles.ConstantSpeedMode != constantSpeed)
+                    atsHandles.ConstantSpeedMode = constantSpeed;
+            }
+            catch
+            {
+                // 车辆/ATS 接口尚不可用时跳过；下一次 Tick 会重试。
+            }
+        }
+
+        /// <summary>
+        /// 与 CS-ATC 相同：读取当前闭塞的 CurrentSignalIndex，再查 LCF 速度码表。
+        /// 站台门打开时 MAP 插件会把站台/下一闭塞的索引改写为 9（0/0）。
+        /// </summary>
+        private int ReadCurrentSignalIndex()
+        {
+            try
+            {
+                SectionManager sectionManager = BveHacker.Scenario?.SectionManager;
+                if (sectionManager?.Sections == null || sectionManager.Sections.Count == 0) return -1;
+                double location = native?.VehicleState?.Location ?? 0.0;
+                int pointer = 0;
+                while (pointer < sectionManager.Sections.Count
+                       && sectionManager.Sections[pointer].Location < location)
+                {
+                    pointer++;
+                }
+                if (pointer >= sectionManager.Sections.Count)
+                    pointer = sectionManager.Sections.Count - 1;
+                Section current = sectionManager.Sections[pointer == 0 ? 0 : pointer - 1] as Section;
+                return current?.CurrentSignalIndex ?? -1;
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        private void TryAttachKeyHooks()
+        {
+            if (keyHooksAttached) return;
+            try
+            {
+                if (BveHacker.MainFormSource == null) return;
+                BveHacker.MainFormSource.KeyDown += OnKeyDown;
+                BveHacker.MainFormSource.KeyUp += OnKeyUp;
+                keyHooksAttached = true;
+            }
+            catch
+            {
+                keyHooksAttached = false;
+            }
+        }
+
+        private void ReleaseKeyHooks()
+        {
+            if (!keyHooksAttached) return;
+            try
+            {
+                if (BveHacker.MainFormSource != null)
+                {
+                    BveHacker.MainFormSource.KeyDown -= OnKeyDown;
+                    BveHacker.MainFormSource.KeyUp -= OnKeyUp;
+                }
+            }
+            catch { }
+            keyHooksAttached = false;
+        }
+
+        private void OnKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Alt || e.Control || e.Shift) return;
+            bool changed = false;
+            string direction = "";
+            lock (modelSync)
+            {
+                if (e.KeyCode == config.ModeCounterClockwise)
+                {
+                    if (ccwKeyDown) return;
+                    ccwKeyDown = true;
+                    LcfMode before = model.Mode;
+                    changed = model.RotateMode(-1);
+                    direction = "逆时针";
+                    if (changed) LcfLog.Write($"Mode {before.ToDisplayText()} -> {model.Mode.ToDisplayText()} ({direction})");
+                }
+                else if (e.KeyCode == config.ModeClockwise)
+                {
+                    if (cwKeyDown) return;
+                    cwKeyDown = true;
+                    LcfMode before = model.Mode;
+                    changed = model.RotateMode(+1);
+                    direction = "顺时针";
+                    if (changed) LcfLog.Write($"Mode {before.ToDisplayText()} -> {model.Mode.ToDisplayText()} ({direction})");
+                }
+            }
+            if (changed)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+        }
+
+        private void OnKeyUp(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == config.ModeCounterClockwise) ccwKeyDown = false;
+            else if (e.KeyCode == config.ModeClockwise) cwKeyDown = false;
+        }
+
+        private static void WritePanel(System.Collections.Generic.IList<int> panel, int index, int value)
+        {
+            if (index < 0 || index >= panel.Count) return;
+            panel[index] = value;
+        }
+
+        private void LogOutputChanges(
+            VehicleState state,
+            LcfOnboardOutputs output,
+            bool brakeApplied)
+        {
+            string handles = ReadHandleSummary();
+            string signature = string.Join("|",
+                output.ModePosition, output.SpeedCode, output.TargetSpeedDeciKmh,
+                output.Running, output.ZeroTargetSpeed, output.OverspeedAlarm,
+                output.AtpFault, output.PsdAligned, output.PsdCommunication, output.PsdFault,
+                output.DoorEnable, brakeApplied, output.SelfTestActive,
+                output.TractionCut, output.TractionCutRaw, output.ServiceBrakeActive, output.EmergencyBrakeActive,
+                handles);
+            if (signature == lastSignature) return;
+            lastSignature = signature;
+            LcfLog.Write($"state: mode={output.Mode.ToDisplayText()} code={output.SpeedCode} "
+                         + $"target={output.TargetSpeedDeciKmh / 10.0:F1} actual={state.Speed:F1} "
+                         + $"running={output.Running} zeroTarget={output.ZeroTargetSpeed} "
+                         + $"overspeed={output.OverspeedAlarm} atpFault={output.AtpFault} "
+                         + $"selfTest={output.SelfTestActive} brake={brakeApplied} "
+                         + $"tractionCut={output.TractionCut} tractionCutRaw={output.TractionCutRaw} "
+                         + $"serviceBrake={output.ServiceBrakeActive} "
+                         + $"emergencyBrake={output.EmergencyBrakeActive} mss={output.MaxSafeSpeedKmh:F1} "
+                         + $"serviceThreshold={output.ServiceBrakeOnThresholdKmh:F1}/{output.ServiceBrakeOffThresholdKmh:F1} "
+                         + $"ebThreshold={output.EmergencyBrakeThresholdKmh:F1} "
+                         + $"buzzer={output.OverspeedBuzzer} sound={output.BuzzerSoundActive} "
+                         + $"psdAligned={output.PsdAligned} psdComm={output.PsdCommunication} "
+                         + $"psdFault={output.PsdFault} doorEnable={output.DoorEnable} "
+                         + $"handles=[{handles}]");
+        }
+
+        private string ReadHandleSummary()
+        {
+            try
+            {
+                AtsPlugin ats = BveHacker.Scenario?.Vehicle?.Instruments?.AtsPlugin;
+                if (ats == null) return "n/a";
+                HandleSet driver = ats.Handles;
+                HandleSet applied = ats.AtsHandles;
+                string driverText = driver == null
+                    ? "null"
+                    : $"P={driver.PowerNotch},B={driver.BrakeNotch},R={(int)driver.ReverserPosition}";
+                string appliedText = applied == null
+                    ? "null"
+                    : $"P={applied.PowerNotch},B={applied.BrakeNotch},R={(int)applied.ReverserPosition}";
+                return $"driver({driverText}) ats({appliedText})";
+            }
+            catch (Exception ex)
+            {
+                return "err:" + ex.Message;
+            }
+        }
+    }
+}

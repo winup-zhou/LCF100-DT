@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Lcf100Dt.VehicleExample</RootNamespace>
+    <AssemblyName>LCF100-DT.VehicleExample</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Platforms>AnyCPU</Platforms>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Deterministic>true</Deterministic>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <CodePage>65001</CodePage>
+    <NoWarn>$(NoWarn);CS1591;CS0618;CS0067</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BveEx.PluginHost" Version="2.1.0" ExcludeAssets="runtime" />
+    <PackageReference Include="BveEx.CoreExtensions" Version="2.0.8" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- AssistantText / AssistantSettings 需要 BVE 本体的 Mackoy.XmlInterfaces。 -->
+    <Reference Include="BveTs">
+      <HintPath>C:\Program Files\mackoy\BveTs6\BveTs.exe</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Mackoy.XmlInterfaces">
+      <HintPath>C:\Program Files\mackoy\BveTs6\Mackoy.XmlInterfaces.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SlimDX">
+      <HintPath>C:\Program Files\mackoy\BveTs6\SlimDX.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 仅使用 LCF100-DT.Map 中的 LcfDoorInterface；运行时由同一插件目录提供。 -->
+    <ProjectReference Include="..\LCF100-DT.Map\LCF100-DT.Map.csproj">
+      <Private>false</Private>
+      <Name>LCF100-DT.Map</Name>
+    </ProjectReference>
+  </ItemGroup>
+
+</Project>

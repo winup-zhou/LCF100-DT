@@ -1,0 +1,38 @@
+# LCF100-DT 车辆侧示例插件
+
+独立车辆侧示例（`LCF100-DT.VehicleExample.dll`），只保留三项逻辑：钥匙激活、门控、门控旁路；
+不依赖 CASCO 插件。门使能读取 `LCF100-DT.Map` 的 `LcfDoorInterface.DoorEnable`（零速即有效）。
+
+## 按键
+
+所有键均为普通 WinForms `System.Windows.Forms.Keys`，不占用 BVE AtsKey。
+
+| 按键 | 功能 |
+| --- | --- |
+| K | 驾驶室钥匙激活/关闭（仅零速；车门未全关时不能关钥匙） |
+| B | 门控旁路开/关 |
+| E / R | 左门开 / 关 |
+| O / I | 右门开 / 关 |
+
+默认钥匙 OFF、旁路 OFF。开/关车门都要求钥匙激活；开门还需（`DoorEnable` 有效 或 旁路打开），
+且速度不超过 `maxopenspeed`（默认 0.5 km/h）。旁路**不旁路**钥匙和速度检查。
+不监督开门方向，不自动开关门。
+
+## 面板输出
+
+只恢复 CASCO 示例插件的“开门允许”灯：
+
+- `ats313`：`openAllowed = LcfDoorInterface.DoorEnable || bypassOn`；不要求钥匙激活。
+- 配置 `[panel] dooropenallowed = 313`，`-1` 关闭。其余状态不写入 BVE 面板。
+
+## 文本
+
+- `LeverText`：在原有手柄文本后追加“驾驶室已激活/未激活”。
+- `AssistantText`：`钥匙/旁路/门控/车门` 调试文本（`[general] showdebug=true`）。
+
+## 配置（`LCF100VehicleExample.ini`）
+
+- `[keys]`：`keyswitch` / `doorbypass` / `leftopen` / `leftclose` / `rightopen` / `rightclose`；
+- `[key_switch]` `initial_on`；`[doors]` `initialbypass` / `maxopenspeed`；
+- `[panel]` `dooropenallowed`；`[sounds]` 按钮/钥匙/旁路声音索引（16–20）；
+- `[general]` `logfile` / `showdebug`。

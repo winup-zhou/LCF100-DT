@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="LCF100-DT/LCF100-DT.csproj" />
+  <Project Path="LCF100-DT.Map/LCF100-DT.Map.csproj" />
+  <Project Path="LCF100-DT.VehicleExample/LCF100-DT.VehicleExample.csproj" />
+  <Project Path="Tests/LCF100-DT.Tests/LCF100-DT.Tests.csproj" />
+</Solution>
