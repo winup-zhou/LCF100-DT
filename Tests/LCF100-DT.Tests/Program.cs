@@ -16,6 +16,7 @@ namespace Lcf100Dt.Tests
             Run("Speed code indices 9..18 follow the requested table", TestSpeedCodeTable);
             Run("Mode keyboard rotation clamps and defaults to 0", TestModeRotation);
             Run("Mode switch outputs exactly the four integers 0..3", TestModePositionIntegers);
+            Run("Station-jump reset returns mode switch to 0 and clears protection", TestStationJumpReset);
             Run("Running / zero-target / target speed outputs", TestModeOutputs);
             Run("ATP code valid lamp blinks only outside CM", TestCodeValidLamp);
             Run("Overspeed warning thresholds and hysteresis", TestOverspeed);
@@ -126,6 +127,29 @@ namespace Lcf100Dt.Tests
             Equal(0, o.TargetSpeedDeciKmh, "EUM target zero");
             False(o.Running, "EUM running off");
             False(o.ZeroTargetSpeed, "EUM zero-target off");
+        }
+
+        private static void TestStationJumpReset()
+        {
+            LcfOnboardModel model = new LcfOnboardModel();
+            LcfSpeedCodes.TryByIndex(18, out LcfSpeedCode code18);
+            model.RotateMode(+1);
+            model.RotateMode(+1); // CM
+            LcfOnboardOutputs before = model.Update(0, code18, 74.0, false, -1, false, false, false, false);
+            Equal(3, before.ModePosition, "CM before jump");
+            True(before.EmergencyBrakeActive, "EB active before jump");
+
+            // Station jump handling calls Reset(): mode switch back to 0, protection cleared.
+            model.Reset();
+            LcfOnboardOutputs after = model.Update(100, code18, 74.0, false, -1, false, false, false, false);
+            Equal(1, after.ModePosition, "station jump reset returns mode switch to 0 position");
+            Equal(0, after.TargetSpeedDeciKmh, "0 position target 0 after jump");
+            Equal(0, after.ActualSpeedDeciKmh, "0 position actual needle 0 after jump");
+            False(after.Running, "running lamp off after jump");
+            False(after.OverspeedAlarm, "overspeed alarm cleared after jump");
+            False(after.ServiceBrakeActive, "service brake cleared after jump");
+            False(after.EmergencyBrakeActive, "EB cleared after jump");
+            True(after.TractionCut, "0 position cuts traction after jump");
         }
 
         private static void TestModePositionIntegers()

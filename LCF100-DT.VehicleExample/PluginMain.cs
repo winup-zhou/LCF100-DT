@@ -80,6 +80,7 @@ namespace Lcf100Dt.VehicleExample
         private bool reverserInitialized;
         private double lastReverserRejectLogMs = -1000;
         private bool startedInitialNeb;
+        private double lastObservedLocation = double.NaN;
 
         public PluginMain(PluginBuilder builder) : base(builder)
         {
@@ -130,6 +131,15 @@ namespace Lcf100Dt.VehicleExample
             if (!scenarioActive || BveHacker.Scenario == null) return;
             try
             {
+                double currentLocation = BveHacker.Scenario.VehicleLocation?.Location ?? double.NaN;
+                if (!double.IsNaN(lastObservedLocation)
+                    && !double.IsNaN(currentLocation)
+                    && Math.Abs(currentLocation - lastObservedLocation) > 100.0)
+                {
+                    HandleStationJump();
+                }
+                lastObservedLocation = currentLocation;
+
                 if (!syncedOnce)
                 {
                     syncedOnce = true;
@@ -173,6 +183,7 @@ namespace Lcf100Dt.VehicleExample
             lastReverserPosition = ReverserPosition.N;
             lastReverserRejectLogMs = -1000;
             startedInitialNeb = false;
+            lastObservedLocation = double.NaN;
             LcfCabInterface.SetKeySwitch(keySwitchOn);
             keySwitchHeld = bypassHeld = false;
             leftOpenHeld = leftCloseHeld = rightOpenHeld = rightCloseHeld = false;
@@ -203,6 +214,7 @@ namespace Lcf100Dt.VehicleExample
             lastReverserPosition = ReverserPosition.N;
             lastReverserRejectLogMs = -1000;
             startedInitialNeb = false;
+            lastObservedLocation = double.NaN;
             LcfCabInterface.Reset();
             keySwitchHeld = bypassHeld = false;
             leftOpenHeld = leftCloseHeld = rightOpenHeld = rightCloseHeld = false;
@@ -222,6 +234,31 @@ namespace Lcf100Dt.VehicleExample
             LcfCabInterface.SetKeySwitch(false);
             conductor?.Sync();
             Log("Started: 初始位置为 N+EB，钥匙恢复未激活");
+        }
+
+        /// <summary>
+        /// BVE 跳站（位置突变 &gt;100m）：迁移 CASCO 示例处理。
+        /// 初始位置为 N+EB 时钥匙恢复未激活；否则驾驶室视为已激活；换向联锁重新建立。
+        /// （模式开关回零由 LCF100-DT 车载插件执行。）
+        /// </summary>
+        private void HandleStationJump()
+        {
+            reverserInitialized = false;
+            if (startedInitialNeb)
+            {
+                if (!keySwitchOn) return;
+                keySwitchOn = false;
+                LcfCabInterface.SetKeySwitch(false);
+                conductor?.Sync();
+                Log("跳站: Started 初始位置为 N+EB，钥匙恢复未激活");
+                return;
+            }
+            if (keySwitchOn) return;
+
+            keySwitchOn = true;
+            LcfCabInterface.SetKeySwitch(true);
+            conductor?.Sync();
+            Log("跳站: Started 初始位置不是 N+EB，驾驶室视为已激活");
         }
 
         private void UnpatchConductor()

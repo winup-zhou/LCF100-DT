@@ -31,6 +31,7 @@ namespace Lcf100Dt
         private double selfTestStartMs = -1;
         private bool selfTestPassed;
         private string lastSelfTestStatus = "";
+        private double lastObservedLocation = double.NaN;
         private SoundPlayMode? lastBuzzerDesiredMode;
 
         private string lastSignature = "";
@@ -59,6 +60,14 @@ namespace Lcf100Dt
             var panel = native.AtsPanelArray;
             var sound = native.AtsSoundArray;
             if (panel == null) return;
+
+            double currentLocation = state.Location;
+            if (!double.IsNaN(lastObservedLocation)
+                && Math.Abs(currentLocation - lastObservedLocation) > 100.0)
+            {
+                HandleStationJump();
+            }
+            lastObservedLocation = currentLocation;
 
             double nowMs = state.Time.TotalMilliseconds;
             bool cabActive = LcfCabInterface.KeySwitchOn;
@@ -125,6 +134,7 @@ namespace Lcf100Dt
             selfTestStartMs = -1;
             selfTestPassed = false;
             lastSelfTestStatus = "";
+            lastObservedLocation = double.NaN;
             scenarioActive = true;
             lastSignature = "";
             lastBuzzerDesiredMode = null;
@@ -139,6 +149,7 @@ namespace Lcf100Dt
             selfTestStartMs = -1;
             selfTestPassed = false;
             lastSelfTestStatus = "";
+            lastObservedLocation = double.NaN;
             lastBuzzerDesiredMode = null;
             ccwKeyDown = false;
             cwKeyDown = false;
@@ -152,6 +163,18 @@ namespace Lcf100Dt
                 }
             }
             catch { }
+        }
+
+        /// <summary>BVE 跳站（位置突变 &gt;100m）：模式开关复位到 0 位并清除告警/防护状态。</summary>
+        private void HandleStationJump()
+        {
+            lock (modelSync)
+            {
+                model.Reset();
+            }
+            lastSignature = "";
+            lastBuzzerDesiredMode = null;
+            LcfLog.Write("Station jump detected: mode switch reset to 0 position, protection cleared");
         }
 
         /// <summary>
