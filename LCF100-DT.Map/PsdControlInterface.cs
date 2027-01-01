@@ -22,6 +22,8 @@ namespace Lcf100Dt.Map
     ///     并在外部车门完全关闭后调用 SetDoorClosing(false)。外部开门请求（Open）
     ///     会在站台门开门操作全过程（含开始动作延时与动作时长）内维持通信。
     ///   - 所有方法线程安全；状态在下一次 MAP Tick 生效。
+    ///   - 外部控制同样受停准条件约束：车辆未停准（不在车站停准窗内或未停稳）时只记录车门目标，
+    ///     不会驱动站台门动作；车辆停准后才按目标与延时执行联动。
     /// </summary>
     public static class PsdControlInterface
     {

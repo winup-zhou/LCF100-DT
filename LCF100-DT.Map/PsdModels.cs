@@ -94,6 +94,11 @@ namespace Lcf100Dt.Map
     ///   [开始动作延迟 delay（可叠加随机波动）] → [动作时长 duration，期间 IsMoving=true] → 到位。
     /// delay 为 null 覆盖时，使用调用方指定的精确延时且不叠加随机波动。
     /// 与 CASCO 一致：动作开始后、完全关闭前 IsOpen 保持 true；等待动作延迟期间 IsMoving=false。
+    ///
+    /// 联动前提：仅当车辆停准——位于当前车站停准窗内且速度不高于停稳阈值（StopAligned=true），
+    /// 且本站设有站台门、无故障——才响应车门开/关边沿并驱动站台门。未停准（含区间运行、
+    /// 越过停车点、未停稳）时立即复位站台门状态，不驱动开/关门动作；
+    /// BVE 车门与 PsdControlInterface 的外部控制输入均受此前提约束。
     /// </summary>
     public sealed class PsdSimulator
     {
@@ -194,6 +199,9 @@ namespace Lcf100Dt.Map
             stopAligned = aligned;
             isFault = fault;
 
+            // 站台门联动必须满足“车辆停准”：位于当前车站停准窗内且速度不高于停稳阈值，
+            // 同时本站设有站台门且无故障。不满足时立即复位，不响应车门开/关边沿；
+            // BVE 车门和 PsdControlInterface 的外部输入都在该前提之后才处理。
             if (station == null || !hasPlatformDoors || !aligned || fault)
             {
                 wasAligned = false;

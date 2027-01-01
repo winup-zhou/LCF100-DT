@@ -31,6 +31,7 @@ namespace Lcf100Dt.Tests
             Run("PSD communication runs through car-door closing only", TestPsdCommunicationWindow);
             Run("PSD fault and stop-aligned window checks", TestPsdFaultAndWindow);
             Run("Stop aligned is independent of platform doors", TestStopAlignmentWithoutPlatformDoors);
+            Run("PSD linkage requires stop alignment (no action when not aligned)", TestPsdLinkRequiresStopAlignment);
             Run("Door control policy: key, door enable, bypass and speed", TestDoorControlPolicy);
             Run("Door enable is zero speed only; PSD lamps need platform doors", TestDoorEnableAndPsdLamps);
             Run("PSD communication blinks only while opening/closing", TestPsdCommunicationBlink);
@@ -944,6 +945,82 @@ namespace Lcf100Dt.Tests
             False(s.CommunicationActive, "no communication lamp without platform doors");
             s = sim.Update(200, 500.0, 0.0, false, true, stations, 140, 0.5, false);
             False(s.CommunicationActive, "no communication lamp while closing without platform doors");
+        }
+
+        private static void TestPsdLinkRequiresStopAlignment()
+        {
+            PsdSimulator sim = new PsdSimulator(0);
+            PsdStation[] stations = MakeStation(); // stop 0, window 1.0m, open delay 2000ms
+
+            // Stopped just outside the stop window with doors open: PSD must not link.
+            PsdSnapshot s = sim.Update(0, 1.1, 0.0, true, false, stations, 140, 0.5, false);
+            False(s.StopAligned, "outside window: not stop aligned");
+            False(s.IsOpen, "outside window: PSD stays closed");
+            False(s.IsOperating, "outside window: no PSD action scheduled");
+            False(s.IsOpening, "outside window: not opening");
+            False(s.TargetOpen, "outside window: no target");
+            False(s.CommunicationActive, "outside window: no communication");
+
+            // Door already open outside the window stays ignored.
+            s = sim.Update(500, 1.1, 0.0, true, false, stations, 140, 0.5, false);
+            False(s.IsOperating, "outside window: repeated open target ignored");
+            False(s.IsOpen, "outside window: still closed at 500ms");
+
+            // Inside the window but still moving faster than the stopped threshold: not aligned.
+            s = sim.Update(600, 0.5, 1.0, true, false, stations, 140, 0.5, false);
+            False(s.StopAligned, "moving inside window: not stop aligned");
+            False(s.IsOperating, "moving inside window: no PSD action");
+            False(s.IsOpen, "moving inside window: PSD stays closed");
+
+            // Stop aligned while doors are still open: relink starts from the alignment moment.
+            s = sim.Update(1000, 0.5, 0.0, true, false, stations, 140, 0.5, false);
+            True(s.StopAligned, "stopped inside window: aligned");
+            True(s.IsOperating, "aligned: opening scheduled");
+            True(s.IsOpening, "aligned: opening");
+            False(s.IsOpen, "aligned: still closed during opening delay");
+            s = sim.Update(3000, 0.5, 0.0, true, false, stations, 140, 0.5, false);
+            True(s.IsOpen, "aligned: PSD opens after delay");
+
+            // Leaving alignment by starting to move resets the PSD immediately.
+            s = sim.Update(3500, 0.5, 1.0, true, false, stations, 140, 0.5, false);
+            False(s.StopAligned, "started moving: not aligned");
+            False(s.IsOpen, "started moving: PSD closes/resets immediately");
+            False(s.IsOperating, "started moving: no PSD action");
+            False(s.CommunicationActive, "started moving: no communication");
+
+            // Re-stop aligned with doors still open: linkage starts again after the open delay.
+            s = sim.Update(4000, 0.5, 0.0, true, false, stations, 140, 0.5, false);
+            True(s.IsOperating, "re-aligned: relink scheduled");
+            s = sim.Update(6000, 0.5, 0.0, true, false, stations, 140, 0.5, false);
+            True(s.IsOpen, "re-aligned: PSD opens again");
+
+            // Drifting out of the stop window at zero speed also resets the PSD.
+            s = sim.Update(6500, 1.1, 0.0, true, false, stations, 140, 0.5, false);
+            False(s.StopAligned, "drifted outside window: not aligned");
+            False(s.IsOpen, "drifted outside window: PSD closes/resets");
+            False(s.IsOperating, "drifted outside window: no PSD action");
+
+            // A station without platform doors never links even when stop aligned and doors open.
+            PsdStation[] noPsdStations =
+            {
+                new PsdStation
+                {
+                    Id = 2,
+                    Name = "无站台门车站",
+                    StopPosition = 100,
+                    PlatformLength = 140,
+                    HasPlatformDoors = false,
+                    StopWindow = 1.0,
+                    PsdOpenDelayMs = 2000,
+                    PsdCloseDelayMs = 2000,
+                },
+            };
+            sim = new PsdSimulator(0);
+            s = sim.Update(0, 100.0, 0.0, true, false, noPsdStations, 140, 0.5, false);
+            True(s.StopAligned, "no-PSD station: aligned");
+            False(s.HasPlatformDoors, "no-PSD station: no platform doors");
+            False(s.IsOperating, "no-PSD station: no linkage");
+            False(s.IsOpen, "no-PSD station: PSD stays closed");
         }
 
         private static void TestDoorControlPolicy()

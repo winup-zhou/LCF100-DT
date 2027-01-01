@@ -29,6 +29,12 @@ PSD 打开（`PsdInterface.IsOpen`）时，信号补丁把**站台所在闭塞�
 参考 CASCO 轨旁提交 `995cbc7`（车门开始关闭即启动关门延时）与 `e577861`
 （开始动作延迟 + 动作时长、`IsMoving`、`TargetOpen`、`IsOpen` 未完全关闭语义）。
 
+**停准前提（强制）**：只有车辆**停准**——位于当前车站停车点 ±`stopwindow`（默认 1.0 m）内、
+速度 ≤ `stoppedspeed`（默认 0.5 km/h），且本站设有站台门、无故障——才响应车门开/关边沿并驱动
+站台门。未停准（未到站、越过停车点、未停稳、区间运行）时立即把站台门状态复位为关闭，
+不响应车门开/关门边沿；BVE 车门与 `PsdControlInterface` 外部输入均受此前提约束。
+停准后若车门已处于打开状态，从停准时刻起按 `opendelay` 重新建立开门联动。
+
 输入为两个独立信号：
 
 - `OpenTarget`：车门目标为打开（由 `CarDoor.State/IsOpen` 与 `TimeLeftToCompleteClosing` 推导）；
@@ -86,8 +92,8 @@ HasPlatformDoors && StopAligned && !IsFault
 | `openduration` / `closeduration` | 1500 / 1500 | 开始动作到完全打开/关闭 [ms]；0 为瞬间到位 |
 | `randomrange` | 500 | 延迟随机波动 ±[ms]（指定延时覆盖时不叠加） |
 | `platformlength` | 140 | 站台区域长度 [m] |
-| `stoppedspeed` | 0.5 | 零速/停稳速度上限 [km/h] |
-| `stopwindow` | 1.0 | 停准窗 [m]；0 时用 BVE 车站停车窗 |
+| `stoppedspeed` | 0.5 | 零速/停稳速度上限 [km/h]；PSD 停准与联动需速度不超过此值 |
+| `stopwindow` | 1.0 | 停准窗 [m]；与 `stoppedspeed` 共同决定是否允许站台门联动（0 时用 BVE 车站停车窗） |
 | `faultstation` / `globalfault` | 0 / false | 调试用 PSD 故障 |
 
 ## 对外控制接口 `PsdControlInterface`
@@ -125,6 +131,7 @@ PsdControlInterface.Release();
 - `Open()/Close()` 仅改变目标；若要通信灯覆盖外部车门关闭全程，需配合 `SetDoorClosing(true/false)`
   或 `SetDoorState`。
 - 接口只接管车门输入与延时，不改写只读状态，也不能直接设置 `IsOpen`。
+- 外部输入同样受停准条件约束：车辆未停准（不在停准窗内或未停稳）时只记录目标，不会驱动站台门动作。
 - 场景切换时 MAP 自动 `Reset()`。
 
 ## 输出屏蔽接口 `LcfOutputMaskInterface`
