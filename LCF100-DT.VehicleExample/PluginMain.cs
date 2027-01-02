@@ -403,27 +403,57 @@ namespace Lcf100Dt.VehicleExample
             double speedKmh = CurrentSpeedKmh();
             if (speedKmh > 0.01)
             {
+                CancelKeySounds();
                 Log($"拒绝操作钥匙: 列车运行中 ({speedKmh:F2} km/h)");
                 return;
             }
 
             if (keySwitchOn && IsAnyDoorOpen())
             {
+                CancelKeySounds();
                 Log("拒绝关闭钥匙: 车门尚未关闭");
                 return;
             }
 
             if (!IsKeySwitchHandlePositionAllowed())
             {
+                CancelKeySounds();
                 Log($"拒绝操作钥匙: 手柄不在指定位置（牵引 N、换向 N、制动 {OffBrakeLabel}）");
                 return;
             }
 
             keySwitchOn = !keySwitchOn;
             LcfCabInterface.SetKeySwitch(keySwitchOn);
-            QueueSound(keySwitchOn ? soundKeyOn : soundKeyOff);
+            int keySound = keySwitchOn ? soundKeyOn : soundKeyOff;
+            QueueSound(keySound);
+            Log($"key switch sound[{keySound}]: Play");
             conductor?.Sync();
             Log("驾驶室钥匙: " + (keySwitchOn ? "激活 (ON)" : "未激活 (OFF)"));
+        }
+
+        /// <summary>
+        /// 钥匙无法旋转时取消开/关音效：不排队新的开关键音，并停止可能仍在播放的开/关音。
+        /// 门按钮的按压/释放音不受影响（被拒绝时仍照常播放）。
+        /// </summary>
+        private void CancelKeySounds()
+        {
+            lock (pendingSoundLock)
+            {
+                pendingSounds.RemoveAll(i => i == soundKeyOn || i == soundKeyOff);
+            }
+            try
+            {
+                if (native == null || !native.IsAvailable) return;
+                var sound = native.AtsSoundArray;
+                if (sound == null) return;
+                foreach (int index in new[] { soundKeyOn, soundKeyOff })
+                {
+                    if (index >= 0 && index < sound.Count)
+                        sound[index] = SoundPlayMode.Stop.ToCommand();
+                }
+            }
+            catch { }
+            Log("key sound suppressed: key switch cannot rotate");
         }
 
         /// <summary>钥匙未激活时手柄联锁：牵引 N、换向 N、制动 off_brake（默认 EB），持续强制。</summary>
