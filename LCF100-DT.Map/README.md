@@ -3,7 +3,8 @@
 `LCF100-DT.Map.dll` 包含三部分：
 
 1. 共享模型与接口：速度码表、车载显示与防护模型、驾驶室/钥匙接口与联锁规则（`LcfCabInterface`、
-   `LcfCabInterlock`）、PSD 模拟、只读/控制接口、输出屏蔽接口（`LcfOutputMaskInterface`）；
+   `LcfCabInterlock`）、车载输入屏蔽规则（`LcfOnboardInputPolicy`）、PSD 模拟、只读/控制接口、
+   输出屏蔽接口（`LcfOutputMaskInterface`）；
 2. MAP 轨旁插件（`LcfMapPlugin`）：读取 BVE 速度码与车门、维护 PSD 状态、打信号补丁；
 3. `LCF100-DT` 与 `LCF100-DT.VehicleExample` 引用的公共类型。
 
@@ -34,6 +35,11 @@ PSD 打开（`PsdInterface.IsOpen`）时，信号补丁把**站台所在闭塞�
 站台门。未停准（未到站、越过停车点、未停稳、区间运行）时立即把站台门状态复位为关闭，
 不响应车门开/关门边沿；BVE 车门与 `PsdControlInterface` 外部输入均受此前提约束。
 停准后若车门已处于打开状态，从停准时刻起按 `opendelay` 重新建立开门联动。
+
+车载输出屏蔽期间（`LcfOutputMaskInterface.IsOutputMasked`）：与轨旁通信无效化，PSD 控制单元不动作——
+模拟器复位为空闲并忽略车门/`PsdControlInterface` 输入，`PsdInterface` 与 `LcfDoorInterface` 发布默认值
+（无站台门、未开放、停准/通信/门使能均无效），PSD 不开/关、信号补丁不输出 0/0 占用；
+解除后按当前停准与车门状态重新联动。
 
 输入为两个独立信号：
 
@@ -134,10 +140,10 @@ PsdControlInterface.Release();
 - 外部输入同样受停准条件约束：车辆未停准（不在停准窗内或未停稳）时只记录目标，不会驱动站台门动作。
 - 场景切换时 MAP 自动 `Reset()`。
 
-## 输出屏蔽接口 `LcfOutputMaskInterface`
+## 车载输出屏蔽接口 `LcfOutputMaskInterface`
 
-为“新旧信号系统转换”预留的静态、线程安全开关。启用后 LCF100-DT 停止写入 ATS 手柄
-（`AtsHandles`），由新系统自行控制手柄；默认不屏蔽。
+为“新旧信号系统转换”预留的静态、线程安全开关。默认不屏蔽；启用后 LCF100-DT 的输入按
+“驾驶室未激活、手柄 N+EB”处理，同时停止写入 ATS 手柄（`AtsHandles`），由新系统自行控制手柄。
 
 ```csharp
 using Lcf100Dt.Map;
@@ -150,15 +156,26 @@ LcfOutputMaskInterface.Reset();                  // 清除（场景关闭时自�
 
 | 成员 | 说明 |
 | --- | --- |
-| `IsOutputMasked` | 当前是否启用输出屏蔽 |
+| `IsOutputMasked` | 当前是否启用屏蔽（输入按未激活/N+EB，且不写 `AtsHandles`） |
 | `Enable()` / `Disable()` / `SetOutputMasked(bool)` | 启用、解除、设置屏蔽；幂等 |
 | `Reset()` | 清除屏蔽（LCF100-DT 在场景关闭时自动调用） |
 
-- **仅屏蔽 `AtsHandles` 写入**：屏蔽期间跳过 LCF100-DT 的 `ApplyAtsProtection`，不再施加牵引切除、
-  常用/紧急制动、定速禁用等手柄干预，也不把手柄恢复为司机输入。
-- **进入屏蔽时不做面板重置**：不清零面板、不停蜂鸣、不改写手柄；面板 300–312、蜂鸣声音与内部
-  模式/自检/防护状态照常运行与输出；车辆侧示例（钥匙/门控/联锁、`ats313`）与 MAP/PSD 不受影响。
-- 解除后下一次 Tick 恢复按内部当前状态写入 `AtsHandles`。
+- **输入屏蔽（驾驶室未激活、手柄 N+EB）**：`LcfOnboardInputPolicy` 把 LCF100-DT 看到的驾驶室激活
+  按 `false`、牵引 N、换向 N、制动 EB 处理，定速不由旧 ATP 干预；实际 BVE 钥匙/手柄不被改写，
+  车辆侧示例（钥匙/门控/联锁）照常工作。ATP 因此未就绪：自检复位/等待、
+  目标 0、实际速度针 0，运行/零目标/超速/蜂鸣/码有效灯关闭，不产生超速/常用/紧急制动；
+  模式开关位置仍显示，模式切换音照常播放。
+- **不写 `AtsHandles`**：屏蔽期间跳过 LCF100-DT 的 `ApplyAtsProtection`，不再施加牵引切除、
+  常用/紧急制动、定速等手柄干预，也不把手柄恢复为司机输入；由新系统自行控制 ATS 手柄。
+- **轨旁通信无效化、PSD 不动作**：MAP 将 `PsdSimulator` 复位为空闲，忽略 BVE 车门与外部控制输入；
+  `PsdInterface` / `LcfDoorInterface` 发布默认值，PSD 不开/关，信号补丁不输出 0/0 占用；
+  解除后按停准与车门状态恢复联动。
+- **车辆侧示例文本/面板输出停止**：`ats313` 写 0、`LeverText` 去掉激活状态、`AssistantText` 清空；
+  示例的按钮/控制逻辑与提示音照常工作（示例不被屏蔽）。`ats313` 由示例写入，不占用 300–312。
+- **进入屏蔽不主动重置面板**：不清零面板、不停蜂鸣、不改写手柄；面板 300–312 与蜂鸣声音仍按
+  屏蔽后的内部状态（未就绪）继续输出（PSD 灯因轨旁通信无效而熄灭）。
+- 解除后恢复真实驾驶室/手柄输入并重新写入 `AtsHandles`；若实际驾驶室已激活且换向在前位，
+  自检需重新进行（默认 20 s），通过后才重新具备防护能力。
 - 接口只提供开关；“新旧信号系统转换”的判定与转换逻辑由后续控制插件实现。
 - 场景关闭时由 LCF100-DT 自动 `Reset()`，避免屏蔽状态带入下一场景。
 

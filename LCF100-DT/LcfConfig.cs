@@ -32,6 +32,7 @@ namespace Lcf100Dt
         public int PanelPsdFault { get; private set; } = 312;
 
         public int SoundOverspeedBuzzer { get; private set; } = 30;
+        public int SoundModeSwitch { get; private set; } = 21;
 
         public static LcfConfig Load()
         {
@@ -71,6 +72,7 @@ namespace Lcf100Dt
             config.PanelPsdFault = ini.GetInt("panel", "psdfault", config.PanelPsdFault);
 
             config.SoundOverspeedBuzzer = ini.GetInt("sounds", "overspeedbuzzer", config.SoundOverspeedBuzzer);
+            config.SoundModeSwitch = ini.GetInt("sounds", "modeswitch", config.SoundModeSwitch);
             return config;
         }
 

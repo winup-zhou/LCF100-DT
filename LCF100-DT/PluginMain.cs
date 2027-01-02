@@ -34,6 +34,7 @@ namespace Lcf100Dt
         private bool scenarioReadyForJumpDetection;
         private SoundPlayMode? lastBuzzerDesiredMode;
         private bool lastOutputMasked;
+        private bool modeSwitchSoundPending;
 
         private string lastSignature = "";
 
@@ -68,17 +69,24 @@ namespace Lcf100Dt
             {
                 lastOutputMasked = outputMasked;
                 LcfLog.Write(outputMasked
-                    ? "Output mask enabled: ATS handle writes suppressed; panel/sound outputs continue"
-                    : "Output mask disabled: ATS handle writes resumed");
+                    ? "Output mask enabled: inputs masked as cab inactive + handles N/EB; "
+                      + "ATS handle writes suppressed; panel/sound continue"
+                    : "Output mask disabled: real cab/handle inputs restored; ATS handle writes resumed");
             }
 
             double nowMs = state.Time.TotalMilliseconds;
-            bool cabActive = LcfCabInterface.KeySwitchOn;
-            bool reverserForward = ReadReverserForward();
+            // 新旧信号系统转换：车载屏蔽期间把车辆侧输入按“驾驶室未激活、手柄 N+EB”处理
+            // （牵引 N、换向 N、制动 EB、定速禁用）。实际 BVE 钥匙/手柄不被改写，
+            // 车辆侧示例与 MAP/PSD 照常工作；解除后恢复真实输入。
+            bool cabActive = LcfOnboardInputPolicy.EffectiveCabActive(
+                LcfCabInterface.KeySwitchOn, outputMasked);
+            bool reverserForward = LcfOnboardInputPolicy.EffectiveReverserForward(
+                ReadReverserForward(), outputMasked);
             UpdateSelfTest(nowMs, cabActive, reverserForward, out double selfTestElapsed, out bool atpInhibited);
-            bool reverse = ReadReverse();
-            bool brakeApplied = ReadBrakeApplied();
-            int driverPowerNotch = ReadDriverPowerNotch();
+            bool reverse = LcfOnboardInputPolicy.EffectiveReverse(ReadReverse(), outputMasked);
+            bool brakeApplied = LcfOnboardInputPolicy.EffectiveBrakeApplied(ReadBrakeApplied(), outputMasked);
+            int driverPowerNotch = LcfOnboardInputPolicy.EffectivePowerNotch(
+                ReadDriverPowerNotch(), outputMasked);
             int signalIndex = ReadCurrentSignalIndex();
             LcfSpeedCodes.TryByIndex(signalIndex, out LcfSpeedCode currentCode);
 
@@ -116,10 +124,11 @@ namespace Lcf100Dt
             WritePanel(panel, config.PanelPsdFault, output.PsdFault ? 1 : 0);
 
             UpdateBuzzerSound(sound, output.BuzzerSoundActive);
-            // 输出屏蔽仅抑制对 AtsHandles 的写入；面板 300–312、蜂鸣声音和内部防护计算照常。
+            PlayPendingModeSwitchSound(sound);
+            // 输出屏蔽期间不写 AtsHandles；面板 300–312、蜂鸣声音仍按屏蔽后的内部状态输出。
             if (!outputMasked) ApplyAtsProtection(output);
 
-            LogOutputChanges(state, output, brakeApplied);
+            LogOutputChanges(state, output, brakeApplied, outputMasked);
         }
 
         public override void Dispose()
@@ -144,6 +153,7 @@ namespace Lcf100Dt
             scenarioActive = true;
             lastSignature = "";
             lastBuzzerDesiredMode = null;
+            modeSwitchSoundPending = false;
             ccwKeyDown = false;
             cwKeyDown = false;
             LcfLog.Write("ScenarioCreated; mode default = 0 position; self-test awaits cab active + reverser forward");
@@ -157,6 +167,7 @@ namespace Lcf100Dt
             lastSelfTestStatus = "";
             scenarioReadyForJumpDetection = false;
             lastOutputMasked = false;
+            modeSwitchSoundPending = false;
             LcfOutputMaskInterface.Reset();
             lastBuzzerDesiredMode = null;
             ccwKeyDown = false;
@@ -193,6 +204,7 @@ namespace Lcf100Dt
             lastSelfTestStatus = "";
             lastSignature = "";
             lastBuzzerDesiredMode = null;
+            modeSwitchSoundPending = false;
             ccwKeyDown = false;
             cwKeyDown = false;
             LcfLog.Write($"Station jump detected: mode switch reset to 0 position; "
@@ -508,6 +520,7 @@ namespace Lcf100Dt
             }
             if (changed)
             {
+                modeSwitchSoundPending = true;
                 e.Handled = true;
                 e.SuppressKeyPress = true;
             }
@@ -525,10 +538,30 @@ namespace Lcf100Dt
             panel[index] = value;
         }
 
+        /// <summary>
+        /// 模式选择开关切换音：每次实际换档播放一次（顺/逆时针共用同一 ATS 声音索引）。
+        /// 屏蔽期间也照常播放（物理开关操作反馈），不受 AtsHandles/面板屏蔽影响。
+        /// </summary>
+        private void PlayPendingModeSwitchSound(System.Collections.Generic.IList<int> sound)
+        {
+            if (!modeSwitchSoundPending) return;
+            modeSwitchSoundPending = false;
+            if (sound == null) return;
+            int index = config.SoundModeSwitch;
+            if (index < 0 || index >= sound.Count) return;
+            try
+            {
+                sound[index] = SoundPlayMode.Play.ToCommand();
+                LcfLog.Write($"mode switch sound[{index}]: Play");
+            }
+            catch { }
+        }
+
         private void LogOutputChanges(
             VehicleState state,
             LcfOnboardOutputs output,
-            bool brakeApplied)
+            bool brakeApplied,
+            bool outputMasked)
         {
             string handles = ReadHandleSummary();
             string signature = string.Join("|",
@@ -536,7 +569,7 @@ namespace Lcf100Dt
                 output.Running, output.ZeroTargetSpeed, output.OverspeedAlarm,
                 output.AtpFault, output.PsdAligned, output.PsdCommunication, output.PsdFault,
                 output.DoorEnable, brakeApplied, output.SelfTestActive,
-                output.AtpInhibited,
+                output.AtpInhibited, outputMasked,
                 output.TractionCut, output.TractionCutRaw, output.ServiceBrakeActive, output.EmergencyBrakeActive,
                 handles);
             if (signature == lastSignature) return;
@@ -545,7 +578,8 @@ namespace Lcf100Dt
                          + $"target={output.TargetSpeedDeciKmh / 10.0:F1} actual={state.Speed:F1} "
                          + $"running={output.Running} zeroTarget={output.ZeroTargetSpeed} "
                          + $"overspeed={output.OverspeedAlarm} atpFault={output.AtpFault} "
-                         + $"selfTest={output.SelfTestActive} atpInhibited={output.AtpInhibited} brake={brakeApplied} "
+                         + $"selfTest={output.SelfTestActive} atpInhibited={output.AtpInhibited} "
+                         + $"outputMasked={outputMasked} brake={brakeApplied} "
                          + $"tractionCut={output.TractionCut} tractionCutRaw={output.TractionCutRaw} "
                          + $"serviceBrake={output.ServiceBrakeActive} "
                          + $"emergencyBrake={output.EmergencyBrakeActive} mss={output.MaxSafeSpeedKmh:F1} "

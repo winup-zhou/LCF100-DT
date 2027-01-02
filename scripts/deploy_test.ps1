@@ -76,7 +76,8 @@ foreach ($pair in @(
     @('17', 'Sound\UrbalisButtonRelease.wav'),
     @('18', 'Sound\UrbalisKeyOn.wav'),
     @('19', 'Sound\UrbalisKeyOff.wav'),
-    @('20', 'Sound\UrbalisSwitchOn.wav')
+    @('20', 'Sound\UrbalisSwitchOn.wav'),
+    @('21', 'Sound\UrbalisSwitchOff.wav')
 )) {
     $rel = $pair[1]
     $wavName = Split-Path -Leaf $pair[1]

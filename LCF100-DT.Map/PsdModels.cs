@@ -99,6 +99,10 @@ namespace Lcf100Dt.Map
     /// 且本站设有站台门、无故障——才响应车门开/关边沿并驱动站台门。未停准（含区间运行、
     /// 越过停车点、未停稳）时立即复位站台门状态，不驱动开/关门动作；
     /// BVE 车门与 PsdControlInterface 的外部控制输入均受此前提约束。
+    ///
+    /// 车载输出屏蔽期间（outputMasked=true）：车载与轨旁通信无效化，PSD 控制单元不动作——
+    /// 忽略车门/外部控制输入并复位为默认关闭状态，返回默认 PsdSnapshot（StationId=0、
+    /// HasPlatformDoors=false、StopAligned=false 等）；解除后重新按停准与车门状态联动。
     /// </summary>
     public sealed class PsdSimulator
     {
@@ -176,8 +180,22 @@ namespace Lcf100Dt.Map
             double stoppedSpeedKmh,
             bool globalFault,
             double? openDelayOverrideMs = null,
-            double? closeDelayOverrideMs = null)
+            double? closeDelayOverrideMs = null,
+            bool outputMasked = false)
         {
+            if (outputMasked)
+            {
+                // 新旧信号系统转换：车载屏蔽期间与轨旁通信无效化，PSD 控制单元不动作。
+                // 忽略所有车门/外部输入并复位为默认关闭状态，解除后重新建立联动。
+                ClearSimulationState();
+                lastStation = null;
+                stopAligned = false;
+                isFault = false;
+                CurrentStation = null;
+                Snapshot = new PsdSnapshot();
+                return Snapshot;
+            }
+
             PsdStation station = FindStation(location, stations, platformLength);
             CurrentStation = station;
 

@@ -34,13 +34,31 @@
 
 只恢复 CASCO 示例插件的“开门允许”灯：
 
-- `ats313`：`openAllowed = LcfDoorInterface.DoorEnable || bypassOn`；不要求钥匙激活。
+- `ats313`：`openAllowed = LcfDoorInterface.DoorEnable || bypassOn`；不要求钥匙激活；
+  车载输出屏蔽期间强制写 0。
 - 配置 `[panel] dooropenallowed = 313`，`-1` 关闭。其余状态不写入 BVE 面板。
 
 ## 文本
 
 - `LeverText`：在原有手柄文本后追加“驾驶室已激活/未激活”。
 - `AssistantText`：`钥匙/旁路/门控/车门` 调试文本（`[general] showdebug=true`）。
+
+车载输出屏蔽期间，`LeverText` 不再追加激活状态（恢复 BVE 原杠杆文本），`AssistantText` 清空；
+解除后自动恢复。
+
+## 声音
+
+- `[sounds]`：`buttonpress` / `buttonrelease` / `keyon` / `keyoff` / `bypass`（默认 ATS 16–20）。
+- 车门按钮 E/R/O/I 按下与松开时固定播放按压/释放音，**即使按钮被拒绝**（如钥匙未激活、非零速、
+  门控未开放、车掌接口不可用）或车载输出屏蔽期间也照常播放，只是不执行开关门。
+- 钥匙 K 成功切换时播放开/关音；旁路 B 每次切换播放旁路音。
+- 车辆侧示例的控制逻辑、按钮与提示音**不随 ATP 车载屏蔽停止**；屏蔽只停止上文的 `ats313` 与文本输出。
+
+## 车载输出屏蔽期间
+
+- 控制逻辑不受屏蔽：钥匙、旁路、门按钮仍可正常操作，提示音照常播放。
+- 面板/文本输出停止：`ats313` 写 0、`AssistantText` 清空、`LeverText` 去掉激活状态后缀。
+- 解除屏蔽后恢复 `ats313`、文本与激活状态后缀。
 
 ## 配置（`LCF100VehicleExample.ini`）
 

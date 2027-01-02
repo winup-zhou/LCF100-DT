@@ -31,14 +31,23 @@
 清除超速/常用制动/EB/牵引锁存状态；自检按 `Started` 的 `DefaultBrakePosition` 处理：
 初始 N+EB 需重新自检，非 N+EB 直接视为已完成。车辆侧示例按 CASCO 示例用位置突变（>100 m）检测跳站并处理钥匙。
 
-## 输出屏蔽（`LcfOutputMaskInterface`）
+## 车载输出屏蔽（`LcfOutputMaskInterface`）
 
 为“新旧信号系统转换”预留：其他插件调用 `LCF100-DT.Map` 中的 `LcfOutputMaskInterface.Enable()` 后，
-本插件停止写入 ATS 手柄（`AtsHandles`），不再施加牵引切除、常用/紧急制动、定速禁用等干预，
-由新系统自行控制手柄；`Disable()` 后下一 Tick 恢复写入。
+本插件同时屏蔽输入与 ATS 手柄写入，并让轨旁通信无效化：
 
-- 进入屏蔽时**不清零面板、不停蜂鸣、不改写手柄**；面板 300–312、蜂鸣声音与内部模式/自检/防护计算照常。
-- 车辆侧示例（钥匙/门控/联锁、`ats313`）与 MAP/PSD 不受影响。
+- **输入按“驾驶室未激活、手柄 N+EB”处理**：不采纳真实驾驶室激活和司机手柄（牵引 N、换向 N、
+  制动 EB、定速不由旧 ATP 干预）；ATP 未就绪（自检复位/等待），目标 0、实际针 0，运行/零目标/
+  超速/蜂鸣/码有效灯关闭，不产生超速/常用/紧急制动。实际 BVE 钥匙/手柄不被改写，车辆侧示例的
+  按钮/控制逻辑照常工作；模式位置仍显示，模式切换音照常播放。
+- **不写 `AtsHandles`**：不再施加牵引切除、常用/紧急制动、定速等干预；`Disable()` 后恢复真实输入
+  与手柄写入；若实际驾驶室已激活且换向在前位，需重新自检（默认 20 s）。
+- **轨旁通信无效化、PSD 不动作**：MAP 在屏蔽期间复位 PSD 模拟与 `PsdInterface`/`LcfDoorInterface`
+  为默认值，PSD 不开/关、信号补丁不输出 0/0；解除后恢复联动。
+- **车辆侧示例文本/面板输出停止，控制与声音照常**：`ats313` 写 0、`LeverText` 去掉激活状态、
+  `AssistantText` 清空；示例按键、门控与提示音（含被拒绝的按压/释放音）不受屏蔽。
+- 进入屏蔽时**不清零面板、不停蜂鸣、不改写手柄**；面板 300–312 与声音仍按屏蔽后的内部状态
+  （未就绪）继续输出（PSD 灯因轨旁通信无效而熄灭）。
 - 场景关闭时自动 `Reset()`。接口定义与示例见 [LCF100-DT.Map/README.md](../LCF100-DT.Map/README.md)。
 
 ## 最大安全速度防护
@@ -75,6 +84,9 @@
 - 声音走 BVE 原生 ATS 声音通道：插件写 `AtsSoundArray[30]` 的 `PlayLooping/Stop`；
   车辆 `Sound.cfg` 需映射 `[Ats] 30 = LCF100Buzzer.wav`，WAV 为 2 s 循环（1 s 音 + 1 s 静音）。
   面板/音频资源不在本仓库内。
+- **模式选择开关切换音**：每次实际换档写一次 `AtsSoundArray[21] = Play`（顺/逆时针共用同一声音，
+  `[sounds] modeswitch` 默认 21，`-1` 关闭）；E217 映射 `[Ats] 21 = Sound\UrbalisSwitchOff.wav`。
+  屏蔽期间也照常播放。
 
 ## 面板输出
 
@@ -104,7 +116,7 @@
 - `[safety]`：`selftestseconds`（默认 20）。其余速度防护阈值固定，不在 INI 中。
 - `[simulation]`：`atpfault`（调试用强制故障）。
 - `[panel]`：300–312 索引；`-1` 不输出。
-- `[sounds]`：`overspeedbuzzer`（默认 30）。
+- `[sounds]`：`overspeedbuzzer`（默认 30）、`modeswitch`（模式开关切换音，默认 21，`-1` 关闭）。
 
 ## 依赖与构建
 

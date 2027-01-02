@@ -81,6 +81,7 @@ namespace Lcf100Dt.VehicleExample
         private double lastReverserRejectLogMs = -1000;
         private bool startedInitialNeb;
         private double lastObservedLocation = double.NaN;
+        private bool lastOutputMasked;
 
         public PluginMain(PluginBuilder builder) : base(builder)
         {
@@ -140,6 +141,16 @@ namespace Lcf100Dt.VehicleExample
                 }
                 lastObservedLocation = currentLocation;
 
+                bool outputMasked = LcfOutputMaskInterface.IsOutputMasked;
+                if (outputMasked != lastOutputMasked)
+                {
+                    lastOutputMasked = outputMasked;
+                    Log(outputMasked
+                        ? "Output mask enabled: vehicle example ats313/LeverText/AssistantText outputs suppressed; "
+                          + "controls and sounds continue"
+                        : "Output mask disabled: vehicle example outputs resumed");
+                }
+
                 if (!syncedOnce)
                 {
                     syncedOnce = true;
@@ -184,6 +195,7 @@ namespace Lcf100Dt.VehicleExample
             lastReverserRejectLogMs = -1000;
             startedInitialNeb = false;
             lastObservedLocation = double.NaN;
+            lastOutputMasked = false;
             LcfCabInterface.SetKeySwitch(keySwitchOn);
             keySwitchHeld = bypassHeld = false;
             leftOpenHeld = leftCloseHeld = rightOpenHeld = rightCloseHeld = false;
@@ -215,6 +227,7 @@ namespace Lcf100Dt.VehicleExample
             lastReverserRejectLogMs = -1000;
             startedInitialNeb = false;
             lastObservedLocation = double.NaN;
+            lastOutputMasked = false;
             LcfCabInterface.Reset();
             keySwitchHeld = bypassHeld = false;
             leftOpenHeld = leftCloseHeld = rightOpenHeld = rightCloseHeld = false;
@@ -320,24 +333,28 @@ namespace Lcf100Dt.VehicleExample
             {
                 if (leftOpenHeld) return;
                 leftOpenHeld = true;
+                QueueSound(soundButtonPress);
                 HandleDoorButton(DoorSide.Left, true);
             }
             else if (e.KeyCode == leftCloseKey)
             {
                 if (leftCloseHeld) return;
                 leftCloseHeld = true;
+                QueueSound(soundButtonPress);
                 HandleDoorButton(DoorSide.Left, false);
             }
             else if (e.KeyCode == rightOpenKey)
             {
                 if (rightOpenHeld) return;
                 rightOpenHeld = true;
+                QueueSound(soundButtonPress);
                 HandleDoorButton(DoorSide.Right, true);
             }
             else if (e.KeyCode == rightCloseKey)
             {
                 if (rightCloseHeld) return;
                 rightCloseHeld = true;
+                QueueSound(soundButtonPress);
                 HandleDoorButton(DoorSide.Right, false);
             }
             else
@@ -362,22 +379,22 @@ namespace Lcf100Dt.VehicleExample
             else if (e.KeyCode == leftOpenKey && leftOpenHeld)
             {
                 leftOpenHeld = false;
-                if (keySwitchOn) QueueSound(soundButtonRelease);
+                QueueSound(soundButtonRelease);
             }
             else if (e.KeyCode == leftCloseKey && leftCloseHeld)
             {
                 leftCloseHeld = false;
-                if (keySwitchOn) QueueSound(soundButtonRelease);
+                QueueSound(soundButtonRelease);
             }
             else if (e.KeyCode == rightOpenKey && rightOpenHeld)
             {
                 rightOpenHeld = false;
-                if (keySwitchOn) QueueSound(soundButtonRelease);
+                QueueSound(soundButtonRelease);
             }
             else if (e.KeyCode == rightCloseKey && rightCloseHeld)
             {
                 rightCloseHeld = false;
-                if (keySwitchOn) QueueSound(soundButtonRelease);
+                QueueSound(soundButtonRelease);
             }
         }
 
@@ -555,7 +572,6 @@ namespace Lcf100Dt.VehicleExample
                     return;
                 }
 
-                QueueSound(soundButtonPress);
                 TryOpenDoor(side, sideText);
             }
             else
@@ -566,7 +582,6 @@ namespace Lcf100Dt.VehicleExample
                     return;
                 }
 
-                QueueSound(soundButtonPress);
                 if (conductor == null)
                 {
                     Log($"拒绝关门 {sideText}: 车掌接口不可用");
@@ -618,6 +633,12 @@ namespace Lcf100Dt.VehicleExample
             if (leverText == null) return;
 
             string baseText = StripLeverActivation(leverText.Text ?? string.Empty);
+            if (LcfOutputMaskInterface.IsOutputMasked)
+            {
+                // 新旧信号系统转换：车载屏蔽期间不追加驾驶室状态，只保留 BVE 原来的杠杆文本。
+                if (leverText.Text != baseText) leverText.Text = baseText;
+                return;
+            }
             string stateText = keySwitchOn ? "驾驶室已激活" : "驾驶室未激活";
             string text = string.IsNullOrEmpty(baseText) ? stateText : baseText + " " + stateText;
             if (leverText.Text != text) leverText.Text = text;
@@ -646,6 +667,12 @@ namespace Lcf100Dt.VehicleExample
         private void UpdateAssistantText()
         {
             if (assistantText == null) return;
+            if (LcfOutputMaskInterface.IsOutputMasked)
+            {
+                // 车载屏蔽期间示例不输出调试文本（保留 AssistantText 对象，解除后自动恢复）。
+                if (!string.IsNullOrEmpty(assistantText.Text)) assistantText.Text = string.Empty;
+                return;
+            }
             bool leftOpen = false;
             bool rightOpen = false;
             try
@@ -678,7 +705,9 @@ namespace Lcf100Dt.VehicleExample
         /// </summary>
         private void UpdatePanel()
         {
-            bool openAllowed = LcfDoorInterface.DoorEnable || bypassOn;
+            // 新旧信号系统转换：车载屏蔽期间示例的“开门允许”灯也停止输出（写 0）。
+            bool openAllowed = !LcfOutputMaskInterface.IsOutputMasked
+                               && (LcfDoorInterface.DoorEnable || bypassOn);
             WriteDoorOpenAllowedPanel(openAllowed ? 1 : 0);
         }
 
@@ -711,12 +740,14 @@ namespace Lcf100Dt.VehicleExample
 
             bool doorEnable = LcfDoorInterface.DoorEnable;
             bool hasHandles = TryReadCabHandles(out int power, out int brake, out int reverser);
-            string signature = $"{keySwitchOn}|{bypassOn}|{doorEnable}|{leftOpen}|{rightOpen}|{hasHandles}|{power}|{brake}|{reverser}";
+            bool masked = LcfOutputMaskInterface.IsOutputMasked;
+            string signature = $"{keySwitchOn}|{bypassOn}|{doorEnable}|{leftOpen}|{rightOpen}|{hasHandles}|{power}|{brake}|{reverser}|{masked}";
             if (signature == lastLoggedState) return;
             lastLoggedState = signature;
             Log($"state: key={(keySwitchOn ? "ON" : "OFF")} bypass={(bypassOn ? "ON" : "OFF")} "
                 + $"doorEnable={doorEnable} doors=L:{leftOpen}/R:{rightOpen} "
-                + (hasHandles ? $"handles=P{power}/B{brake}/R{reverser}" : "handles=n/a"));
+                + (hasHandles ? $"handles=P{power}/B{brake}/R{reverser}" : "handles=n/a")
+                + $" outputMasked={masked}");
         }
 
         private double CurrentSpeedKmh()

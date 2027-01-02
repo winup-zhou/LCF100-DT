@@ -56,6 +56,7 @@ namespace Lcf100Dt.Map
         private int lastLoggedStationId;
         private int lastLoggedSection = -1;
         private int lastLoggedSignal = -1;
+        private bool lastMasked;
 
         static LcfMapPlugin()
         {
@@ -78,6 +79,23 @@ namespace Lcf100Dt.Map
             if (state == null) return;
 
             currentSectionIndex = FindSectionIndex(state.Location);
+
+            bool masked = LcfOutputMaskInterface.IsOutputMasked;
+            if (masked != lastMasked)
+            {
+                lastMasked = masked;
+                MapLog.Write(masked
+                    ? "Output mask enabled: wayside communication invalidated; PSD control unit idle"
+                    : "Output mask disabled: wayside communication restored; PSD linkage resumed");
+                if (!masked)
+                {
+                    // 解除屏蔽后强制重新记录当前状态。
+                    lastLoggedSection = -1;
+                    lastLoggedSignal = -1;
+                    lastLoggedStationId = 0;
+                    lastLoggedDoorRaw = "";
+                }
+            }
 
             LcfDoorState doorState;
             string doorRaw;
@@ -109,12 +127,16 @@ namespace Lcf100Dt.Map
                 LcfMapConfig.StoppedSpeedKmh,
                 LcfMapConfig.GlobalPsdFault,
                 openDelayOverrideMs,
-                closeDelayOverrideMs);
+                closeDelayOverrideMs,
+                masked);
             if (externallyControlled) PsdControlInterface.ConsumeDelayOverrides();
 
             PsdInterface.Update(snapshot);
             // LCF100-DT 门使能只看零速；PSD 的停准/通信灯仍按设站台门且停准判断。
-            LcfDoorInterface.Update(LcfDoorEnablePolicy.IsDoorEnable(state.Speed, LcfMapConfig.StoppedSpeedKmh));
+            LcfDoorInterface.Update(masked
+                ? false
+                : LcfDoorEnablePolicy.IsDoorEnable(state.Speed, LcfMapConfig.StoppedSpeedKmh));
+            if (masked) return;
             LogChanges(state, doorRaw);
         }
 
@@ -126,6 +148,8 @@ namespace Lcf100Dt.Map
             PsdInterface.Reset();
             LcfDoorInterface.Reset();
             PsdControlInterface.Reset();
+            lastMasked = false;
+            LcfOutputMaskInterface.Reset();
         }
 
         private void OnScenarioCreated(ScenarioCreatedEventArgs e)
@@ -139,6 +163,7 @@ namespace Lcf100Dt.Map
             PsdControlInterface.Reset();
             snapshot = new PsdSnapshot();
             currentSectionIndex = -1;
+            lastMasked = false;
             lastLoggedSection = -1;
             lastLoggedSignal = -1;
             lastLoggedStationId = 0;
@@ -179,6 +204,8 @@ namespace Lcf100Dt.Map
             LcfDoorInterface.Reset();
             PsdControlInterface.Reset();
             snapshot = new PsdSnapshot();
+            lastMasked = false;
+            LcfOutputMaskInterface.Reset();
         }
 
         private void DisposeScenarioObjects()
@@ -285,7 +312,8 @@ namespace Lcf100Dt.Map
 
         private bool IsPsdOpenForStation(int stationId)
         {
-            return snapshot != null
+            return !LcfOutputMaskInterface.IsOutputMasked
+                   && snapshot != null
                    && snapshot.IsOpen
                    && snapshot.HasPlatformDoors
                    && snapshot.StationId == stationId;

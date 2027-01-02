@@ -32,12 +32,14 @@ namespace Lcf100Dt.Tests
             Run("PSD fault and stop-aligned window checks", TestPsdFaultAndWindow);
             Run("Stop aligned is independent of platform doors", TestStopAlignmentWithoutPlatformDoors);
             Run("PSD linkage requires stop alignment (no action when not aligned)", TestPsdLinkRequiresStopAlignment);
+            Run("Onboard mask invalidates wayside PSD linkage (PSD idle while masked)", TestPsdMaskInvalidatesWaysideLink);
             Run("Door control policy: key, door enable, bypass and speed", TestDoorControlPolicy);
             Run("Door enable is zero speed only; PSD lamps need platform doors", TestDoorEnableAndPsdLamps);
             Run("PSD communication blinks only while opening/closing", TestPsdCommunicationBlink);
             Run("Door state reader: open target vs closing from BVE raw fields", TestDoorStateReader);
             Run("PSD external control: delay override, closing flag and release", TestPsdExternalControl);
             Run("Output mask interface: enable/disable, set and reset", TestOutputMaskInterface);
+            Run("Onboard mask: inputs treated as cab inactive and handles N+EB", TestOnboardInputMask);
 
             Console.WriteLine();
             Console.WriteLine($"Tests passed: {passed}, failed: {failed}");
@@ -1023,6 +1025,47 @@ namespace Lcf100Dt.Tests
             False(s.IsOpen, "no-PSD station: PSD stays closed");
         }
 
+        private static void TestPsdMaskInvalidatesWaysideLink()
+        {
+            PsdSimulator sim = new PsdSimulator(0);
+            PsdStation[] stations = MakeStation(); // stop 0, open delay 2000ms
+
+            // Precondition: aligned and doors open -> PSD opens normally.
+            PsdSnapshot s = sim.Update(0, 0.2, 0.0, true, false, stations, 140, 0.5, false);
+            s = sim.Update(2000, 0.2, 0.0, true, false, stations, 140, 0.5, false);
+            True(s.IsOpen, "precondition: PSD open while aligned with doors open");
+
+            // Mask enabled: wayside communication invalid; PSD control unit idle.
+            s = sim.Update(2500, 0.2, 0.0, true, false, stations, 140, 0.5, false, outputMasked: true);
+            False(s.HasPlatformDoors, "masked: platform-door communication invalid");
+            False(s.IsOpen, "masked: PSD not open");
+            False(s.IsOperating, "masked: PSD not operating");
+            False(s.IsMoving, "masked: PSD not moving");
+            False(s.IsOpening, "masked: PSD not opening");
+            False(s.IsClosing, "masked: PSD not closing");
+            False(s.StopAligned, "masked: stop-aligned communication invalid");
+            False(s.CommunicationActive, "masked: PSD communication inactive");
+            Equal(0, s.StationId, "masked: no wayside station state");
+            False(s.IsFault, "masked: no wayside fault state");
+
+            // While masked, door edges/time updates are ignored; PSD never acts.
+            s = sim.Update(2600, 0.2, 0.0, false, true, stations, 140, 0.5, false, outputMasked: true);
+            False(s.IsOpen, "masked: closing edge ignored");
+            False(s.IsOperating, "masked: no close action while masked");
+            False(s.CommunicationActive, "masked: no comm on closing edge");
+            s = sim.Update(6000, 0.2, 0.0, true, false, stations, 140, 0.5, false, outputMasked: true);
+            False(s.IsOpen, "masked: open edge ignored");
+            False(s.IsOperating, "masked: no open action while masked");
+
+            // Unmask while aligned and doors open: communication restored, relink after delay.
+            s = sim.Update(7000, 0.2, 0.0, true, false, stations, 140, 0.5, false);
+            True(s.HasPlatformDoors, "unmasked: platform-door communication restored");
+            True(s.StopAligned, "unmasked: stop-aligned communication restored");
+            True(s.IsOperating, "unmasked: PSD opening rescheduled");
+            s = sim.Update(9000, 0.2, 0.0, true, false, stations, 140, 0.5, false);
+            True(s.IsOpen, "unmasked: PSD opens after delay");
+        }
+
         private static void TestDoorControlPolicy()
         {
             True(LcfDoorControlPolicy.CanOpen(true, true, false, 0.0, 0.5), "key + door enable");
@@ -1228,6 +1271,63 @@ namespace Lcf100Dt.Tests
             {
                 LcfOutputMaskInterface.Reset();
             }
+        }
+
+        private static void TestOnboardInputMask()
+        {
+            // Unmasked: real inputs pass through unchanged.
+            True(LcfOnboardInputPolicy.EffectiveCabActive(true, false), "unmasked cab active");
+            False(LcfOnboardInputPolicy.EffectiveCabActive(false, false), "unmasked cab inactive");
+            True(LcfOnboardInputPolicy.EffectiveReverserForward(true, false), "unmasked reverser forward");
+            True(LcfOnboardInputPolicy.EffectiveReverse(true, false), "unmasked reverse");
+            True(LcfOnboardInputPolicy.EffectiveBrakeApplied(true, false), "unmasked brake applied");
+            False(LcfOnboardInputPolicy.EffectiveBrakeApplied(false, false), "unmasked brake released");
+            Equal(5, LcfOnboardInputPolicy.EffectivePowerNotch(5, false), "unmasked power notch");
+
+            // Masked: cab inactive + handles N+EB regardless of the real inputs.
+            False(LcfOnboardInputPolicy.EffectiveCabActive(true, true), "masked cab inactive");
+            False(LcfOnboardInputPolicy.EffectiveReverserForward(true, true),
+                "masked reverser neutral (not forward)");
+            False(LcfOnboardInputPolicy.EffectiveReverse(true, true),
+                "masked reverser neutral (not reverse)");
+            True(LcfOnboardInputPolicy.EffectiveBrakeApplied(false, true),
+                "masked brake EB when real brake released");
+            True(LcfOnboardInputPolicy.EffectiveBrakeApplied(true, true),
+                "masked brake EB when real brake applied");
+            Equal(0, LcfOnboardInputPolicy.EffectivePowerNotch(5, true), "masked power neutral");
+            Equal(0, LcfOnboardInputPolicy.EffectivePowerNotch(0, true), "masked power neutral at 0");
+
+            // Model view while masked: ATP is not ready even in CM with a valid code and speed;
+            // no target, no actual needle, no overspeed/protection/buzzer/code-valid lamp.
+            LcfOnboardModel model = new LcfOnboardModel();
+            LcfSpeedCodes.TryByIndex(18, out LcfSpeedCode code18); // 74/73
+            model.RotateMode(+1);
+            model.RotateMode(+1); // CM
+            const bool masked = true;
+            bool cabActive = LcfOnboardInputPolicy.EffectiveCabActive(true, masked);
+            bool reverse = LcfOnboardInputPolicy.EffectiveReverse(false, masked);
+            bool brakeApplied = LcfOnboardInputPolicy.EffectiveBrakeApplied(false, masked);
+            int power = LcfOnboardInputPolicy.EffectivePowerNotch(5, masked);
+            // The plugin's UpdateSelfTest sees cabActive=false: inhibited, self-test elapsed -1.
+            LcfOnboardOutputs o = model.Update(
+                1000, code18, 40.0, reverse, -1,
+                true, true, true, false, true,
+                brakeApplied, power, atpInhibited: true);
+            True(o.AtpInhibited, "masked: ATP not ready");
+            False(o.SelfTestActive, "masked: self-test not active");
+            False(o.AtpFault, "masked: ATP fault lamp not blinking");
+            False(o.CodeValidLamp, "masked: code valid lamp off");
+            False(o.Running, "masked: running lamp off");
+            False(o.ZeroTargetSpeed, "masked: zero target lamp off");
+            False(o.OverspeedAlarm, "masked: no overspeed alarm");
+            False(o.OverspeedBuzzer, "masked: no overspeed buzzer");
+            False(o.BuzzerSoundActive, "masked: no buzzer sound");
+            False(o.ServiceBrakeActive, "masked: no service brake");
+            False(o.EmergencyBrakeActive, "masked: no emergency brake");
+            Equal(0, o.TargetSpeedDeciKmh, "masked: target speed 0");
+            Equal(0, o.ActualSpeedDeciKmh, "masked: actual speed needle 0");
+            Equal(3, o.ModePosition, "masked: mode switch position is not masked");
+            True(o.TractionCut, "masked: traction cut status from inhibit");
         }
 
         private static void Run(string name, Action test)
